@@ -480,8 +480,9 @@ const uid = () => {
 // MINOR = feature nueva, PATCH = fix/ajuste menor. Se muestra en el header de
 // la app y debe ir en el nombre del archivo que se comparte (App-v1.5.0.jsx).
 // ----------------------------------------------------------------------
-const APP_VERSION = "3.36.0";
+const APP_VERSION = "3.36.1";
 const CHANGELOG = [
+  { v: "3.36.1", desc: "Cancelar seleccionadas: despues de escribir el motivo queda al frente una ventana de avance (barra, folio en curso y errores) que no se puede cerrar hasta que terminan todas las cancelaciones; al final muestra cuantas se cancelaron y cuales fallaron." },
   { v: "3.36.0", desc: "Transacciones: boton Cancelar seleccionadas. Las registradas (con folio) no se borran; ahora se cancelan en bloque con un solo motivo, cada una con su historial y su poliza de cancelacion. Deja fuera las pagadas, las ya canceladas y los borradores (esos se eliminan), y avisa cuales ya se habian enviado a Pagos." },
   { v: "3.35.0", desc: "Nombre estandar de partidas: las nuevas se nombran solas como ZONA-Rubro (y USD si es en dolares), sin mes ni ano; el nombre se actualiza al cambiar rubro, zona o moneda mientras no se haya escrito uno a mano. Acompana la estandarizacion de las partidas existentes (947 a 486, fusionando duplicadas del mismo mes, rubro, zona y moneda)." },
   { v: "3.34.0", desc: "Partidas: el filtro de periodo pasa a la barra con slider de meses (como en el Dashboard), arriba de los filtros, en lugar de los selectores de Mes y Ano. Va del mes de la partida mas vieja al de la mas nueva; boton Todo para quitarlo. Aplica igual a la tabla y a lo que se exporta con los filtros" },
@@ -15055,6 +15056,10 @@ function TransaccionesTab({ unidad, unidades, partidas, partidasApi, transaccion
      su historial y su póliza de cancelación. Los borradores no se cancelan:
      esos se eliminan. */
   const [cancelandoSel, setCancelandoSel] = useState(false);
+  /* v3.36.1: la ventana de avance queda al frente hasta terminar; antes, al
+     escribir el motivo se cerraba el diálogo y no se veía nada mientras
+     corrían las cancelaciones. { total, hechas, actual, fallas, terminado } */
+  const [progresoCancel, setProgresoCancel] = useState(null);
   const cancelarSeleccionadas = async () => {
     const sel = [...transUnidad, ...sinVincular].filter((t) => seleccionadas.has(t.id));
     const yaCanceladas = sel.filter((t) => t.cancelada_en);
@@ -15080,9 +15085,11 @@ function TransaccionesTab({ unidad, unidades, partidas, partidasApi, transaccion
     if (!motivo) return;
     setCancelandoSel(true);
     const fallas = [];
+    setProgresoCancel({ total: cancelables.length, hechas: 0, actual: "", fallas: [], terminado: false, motivo });
     try {
       const quien = session?.user?.id || null;
-      for (const t of cancelables) {
+      for (const [i, t] of cancelables.entries()) {
+        setProgresoCancel((p) => ({ ...p, actual: `${t.folio_transaccion} — ${t.proveedor || t.concepto_detallado || ""}` }));
         try {
           const ahora = new Date().toISOString();
           const actualizada = await transaccionesApi.update(t.id, {
@@ -15093,13 +15100,13 @@ function TransaccionesTab({ unidad, unidades, partidas, partidasApi, transaccion
         } catch (err) {
           fallas.push(`${t.folio_transaccion}: ${err.message || err}`);
         }
+        setProgresoCancel((p) => ({ ...p, hechas: i + 1, fallas: [...fallas] }));
       }
       setSeleccionadas(new Set());
     } finally {
       setCancelandoSel(false);
+      setProgresoCancel((p) => (p ? { ...p, actual: "", terminado: true } : p));
     }
-    const ok = cancelables.length - fallas.length;
-    alert(`${ok} cancelada(s).` + (fallas.length ? `\n\nNo se pudieron cancelar ${fallas.length}:\n${fallas.join("\n")}` : ""));
   };
 
   /* Cierre manual del seguimiento de un anticipo: cuando la factura existe
@@ -15542,6 +15549,40 @@ function TransaccionesTab({ unidad, unidades, partidas, partidasApi, transaccion
               {eliminando ? "Eliminando…" : "Eliminar seleccionadas"}
             </Button>
           </div>
+        )}
+        {progresoCancel && (
+          <Modal title={progresoCancel.terminado ? "Cancelación terminada" : "Cancelando transacciones…"}
+            subtitle={`Motivo: ${progresoCancel.motivo}`} width={520} zIndex={1300} cerrarAlHacerClicFuera={false}
+            onClose={() => { if (progresoCancel.terminado) setProgresoCancel(null); }}>
+            {(() => {
+              const p = progresoCancel;
+              const pct = p.total ? Math.round((p.hechas / p.total) * 100) : 0;
+              const ok = p.hechas - p.fallas.length;
+              return (
+                <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+                  <div style={{ fontSize: 14 }}>
+                    {p.terminado
+                      ? <><b>{ok}</b> de {p.total} cancelada(s){p.fallas.length ? <>, <b style={{ color: T.red }}>{p.fallas.length}</b> con error</> : ""}.</>
+                      : <>{p.hechas} de {p.total} · no cierres esta ventana ni la pestaña.</>}
+                  </div>
+                  <div style={{ height: 8, borderRadius: 4, background: T.border, overflow: "hidden" }}>
+                    <div style={{ width: `${pct}%`, height: "100%", background: p.fallas.length ? T.amber : T.teal, transition: "width .2s" }} />
+                  </div>
+                  {!p.terminado && p.actual && <div style={{ fontSize: 12, color: T.textFaint }}>{p.actual}</div>}
+                  {p.fallas.length > 0 && (
+                    <div style={{ fontSize: 12, color: T.red, maxHeight: 160, overflowY: "auto", whiteSpace: "pre-wrap" }}>
+                      {p.fallas.join("\n")}
+                    </div>
+                  )}
+                  {p.terminado && (
+                    <div style={{ display: "flex", justifyContent: "flex-end" }}>
+                      <Button variant="primary" onClick={() => setProgresoCancel(null)}>Cerrar</Button>
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
+          </Modal>
         )}
 
         <div style={{ overflowX: "auto" }}>

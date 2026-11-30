@@ -480,8 +480,9 @@ const uid = () => {
 // MINOR = feature nueva, PATCH = fix/ajuste menor. Se muestra en el header de
 // la app y debe ir en el nombre del archivo que se comparte (App-v1.5.0.jsx).
 // ----------------------------------------------------------------------
-const APP_VERSION = "3.35.0";
+const APP_VERSION = "3.36.0";
 const CHANGELOG = [
+  { v: "3.36.0", desc: "Transacciones: boton Cancelar seleccionadas. Las registradas (con folio) no se borran; ahora se cancelan en bloque con un solo motivo, cada una con su historial y su poliza de cancelacion. Deja fuera las pagadas, las ya canceladas y los borradores (esos se eliminan), y avisa cuales ya se habian enviado a Pagos." },
   { v: "3.35.0", desc: "Nombre estandar de partidas: las nuevas se nombran solas como ZONA-Rubro (y USD si es en dolares), sin mes ni ano; el nombre se actualiza al cambiar rubro, zona o moneda mientras no se haya escrito uno a mano. Acompana la estandarizacion de las partidas existentes (947 a 486, fusionando duplicadas del mismo mes, rubro, zona y moneda)." },
   { v: "3.34.0", desc: "Partidas: el filtro de periodo pasa a la barra con slider de meses (como en el Dashboard), arriba de los filtros, en lugar de los selectores de Mes y Ano. Va del mes de la partida mas vieja al de la mas nueva; boton Todo para quitarlo. Aplica igual a la tabla y a lo que se exporta con los filtros" },
   { v: "3.33.0", desc: "Comprobantes de pago: la busqueda de la transaccion que corresponde a cada comprobante se limita a las de dia de pago desde un mes antes de hoy hasta hoy (sin las programadas a futuro ni las de hace meses). Aplica al reconocimiento automatico y a la lista para elegir a mano; la pantalla dice la ventana" },
@@ -14251,7 +14252,7 @@ function TransaccionesTab({ unidad, unidades, partidas, partidasApi, transaccion
     const registradas = todasSel.filter((t) => !pendienteDeRegistro(t));
     const todas = todasSel.filter((t) => pendienteDeRegistro(t));
     if (registradas.length && !todas.length) {
-      alert(`Las ${registradas.length} seleccionadas están registradas y no se eliminan: tienen folio. Cancélalas una por una con el botón ⊘.`);
+      alert(`Las ${registradas.length} seleccionadas están registradas y no se eliminan: tienen folio. Usa "Cancelar seleccionadas" o el botón ⊘ de cada una.`);
       return;
     }
     const pagadas = todas.filter((t) => t.status === "Pagado");
@@ -15049,6 +15050,58 @@ function TransaccionesTab({ unidad, unidades, partidas, partidasApi, transaccion
     }
   };
 
+  /* v3.36.0: cancelación en bloque. Misma regla que `cancelar`, con UN motivo
+     para todas: solo registradas, ni pagadas ni ya canceladas; cada una deja
+     su historial y su póliza de cancelación. Los borradores no se cancelan:
+     esos se eliminan. */
+  const [cancelandoSel, setCancelandoSel] = useState(false);
+  const cancelarSeleccionadas = async () => {
+    const sel = [...transUnidad, ...sinVincular].filter((t) => seleccionadas.has(t.id));
+    const yaCanceladas = sel.filter((t) => t.cancelada_en);
+    const vivas = sel.filter((t) => !t.cancelada_en);
+    const borradores = vivas.filter((t) => pendienteDeRegistro(t));
+    const pagadas = vivas.filter((t) => !pendienteDeRegistro(t) && t.status === "Pagado");
+    const cancelables = vivas.filter((t) => !pendienteDeRegistro(t) && t.status !== "Pagado");
+    const conservadas = [
+      pagadas.length ? `${pagadas.length} pagada(s): el dinero ya salió; cámbiales el status a No Pagado si de verdad no ocurrió` : "",
+      borradores.length ? `${borradores.length} borrador(es) sin folio: esos se eliminan, no se cancelan` : "",
+      yaCanceladas.length ? `${yaCanceladas.length} ya cancelada(s)` : "",
+    ].filter(Boolean);
+    if (!cancelables.length) {
+      alert(`Ninguna de las seleccionadas se puede cancelar.\n\n• ${conservadas.join("\n• ")}`);
+      return;
+    }
+    const enviadas = cancelables.filter((t) => t.enviado_pagos_at);
+    const total = Object.entries(cancelables.reduce((acc, t) => { const m = t.moneda || "MXP"; acc[m] = (acc[m] || 0) + (Number(t.importe) || 0); return acc; }, {}))
+      .map(([m, v]) => money(v, m)).join(" + ");
+    const aviso = (conservadas.length ? `\n\nNo se tocan:\n• ${conservadas.join("\n• ")}` : "")
+      + (enviadas.length ? `\n\nOJO: ${enviadas.length} ya se enviaron a Pagos (${enviadas.map((t) => t.folio_transaccion).join(", ")}). Avísales que no las paguen.` : "");
+    const motivo = (prompt(`Cancelar ${cancelables.length} transacción(es) registradas por ${total}.${aviso}\n\nMotivo de la cancelación, se aplica a todas (obligatorio):`) || "").trim();
+    if (!motivo) return;
+    setCancelandoSel(true);
+    const fallas = [];
+    try {
+      const quien = session?.user?.id || null;
+      for (const t of cancelables) {
+        try {
+          const ahora = new Date().toISOString();
+          const actualizada = await transaccionesApi.update(t.id, {
+            cancelada_en: ahora, cancelada_por: quien, motivo_cancelacion: motivo,
+            historial_cancelacion: [...(t.historial_cancelacion || []), { accion: "cancelada", fecha: ahora, usuario: quien, motivo }],
+          });
+          await polizaDe(actualizada || { ...t, cancelada_en: ahora, motivo_cancelacion: motivo });
+        } catch (err) {
+          fallas.push(`${t.folio_transaccion}: ${err.message || err}`);
+        }
+      }
+      setSeleccionadas(new Set());
+    } finally {
+      setCancelandoSel(false);
+    }
+    const ok = cancelables.length - fallas.length;
+    alert(`${ok} cancelada(s).` + (fallas.length ? `\n\nNo se pudieron cancelar ${fallas.length}:\n${fallas.join("\n")}` : ""));
+  };
+
   /* Cierre manual del seguimiento de un anticipo: cuando la factura existe
      pero no como XML en su expediente. La nota es obligatoria: sin ella, el
      anticipo saldría de pendientes sin evidencia de nada. */
@@ -15481,6 +15534,10 @@ function TransaccionesTab({ unidad, unidades, partidas, partidasApi, transaccion
             </Button>
             <Button variant="ghost" onClick={() => setSeleccionadas(new Set())}>Cancelar selección</Button>
             <div style={{ width: 1, alignSelf: "stretch", background: T.accent, opacity: 0.3, margin: "0 2px" }} />
+            <Button onClick={cancelarSeleccionadas} disabled={cancelandoSel}
+              title="Las registradas (con folio) no se borran: se cancelan con un motivo, conservan su folio y generan su póliza de cancelación.">
+              {cancelandoSel ? "Cancelando…" : "⊘ Cancelar seleccionadas"}
+            </Button>
             <Button variant="danger" onClick={eliminarSeleccionadas} disabled={eliminando}>
               {eliminando ? "Eliminando…" : "Eliminar seleccionadas"}
             </Button>

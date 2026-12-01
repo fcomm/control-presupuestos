@@ -480,8 +480,9 @@ const uid = () => {
 // MINOR = feature nueva, PATCH = fix/ajuste menor. Se muestra en el header de
 // la app y debe ir en el nombre del archivo que se comparte (App-v1.5.0.jsx).
 // ----------------------------------------------------------------------
-const APP_VERSION = "3.36.1";
+const APP_VERSION = "3.37.0";
 const CHANGELOG = [
+  { v: "3.37.0", desc: "Clic en filas, regla unica: si la fila tiene hijos, el clic los expande o contrae; si no, abre el registro. Partidas con transacciones ahora se expanden con el clic (el lapiz sigue editando la partida); una compra PPD sin parcialidades visibles abre su edicion; en Flotilla un vehiculo con SMI las muestra; en el Comparativo de presupuesto la fila con transacciones se expande con el clic." },
   { v: "3.36.1", desc: "Cancelar seleccionadas: despues de escribir el motivo queda al frente una ventana de avance (barra, folio en curso y errores) que no se puede cerrar hasta que terminan todas las cancelaciones; al final muestra cuantas se cancelaron y cuales fallaron." },
   { v: "3.36.0", desc: "Transacciones: boton Cancelar seleccionadas. Las registradas (con folio) no se borran; ahora se cancelan en bloque con un solo motivo, cada una con su historial y su poliza de cancelacion. Deja fuera las pagadas, las ya canceladas y los borradores (esos se eliminan), y avisa cuales ya se habian enviado a Pagos." },
   { v: "3.35.0", desc: "Nombre estandar de partidas: las nuevas se nombran solas como ZONA-Rubro (y USD si es en dolares), sin mes ni ano; el nombre se actualiza al cambiar rubro, zona o moneda mientras no se haya escrito uno a mano. Acompana la estandarizacion de las partidas existentes (947 a 486, fusionando duplicadas del mismo mes, rubro, zona y moneda)." },
@@ -10997,7 +10998,11 @@ function PartidasTab({ unidad, unidades, partidas, partidasApi, perfilesApi, tra
     const transDeEsta = transacciones.filter((t) => t.partida_id === p.id);
     return (
       <React.Fragment key={p.id}>
-        <tr style={estiloFilaUSD(p.moneda)} data-clic-fila="" onClick={clicFila(() => startEdit(p))}>
+        {/* v3.37.0: con transacciones, el clic en la fila las expande o
+            contrae; sin ellas, abre la partida. El lápiz sigue abriéndola. */}
+        <tr style={estiloFilaUSD(p.moneda)} data-clic-fila=""
+          onClick={clicFila(() => (transDeEsta.length ? toggleExpand(p.id) : startEdit(p)))}
+          title={transDeEsta.length ? (expandido ? "Clic para ocultar sus transacciones · ✎ para editar la partida" : `Clic para ver sus ${transDeEsta.length} transacción(es) · ✎ para editar la partida`) : undefined}>
           <td style={{ ...tdStyle, width: 36, textAlign: "right", color: T.textFaint, fontFamily: T.fontMono, fontSize: 11 }}>{n}</td>
           <td style={{ ...tdStyle, width: 30, textAlign: "center" }}>
             {transDeEsta.length > 0 && (
@@ -14538,7 +14543,9 @@ function TransaccionesTab({ unidad, unidades, partidas, partidasApi, transaccion
   const renderRowTr = (v, depth = 0, n) => {
     const hijas = esPadrePPD(v) ? (v._ppdHijas ?? hijasVisibles[v.id] ?? []) : [];
     const abierta = hijas.length > 0 && ppdAbierta === (v._ppdKey || v.id);
-    const fila = renderFilaTr(v, depth, n, esPadrePPD(v) ? (abierta ? "padre" : "padre-cerrado") : null);
+    // v3.37.0: una compra PPD sin parcialidades que mostrar se comporta como
+    // fila normal (abre la edición) en vez de "expandir" una lista vacía.
+    const fila = renderFilaTr(v, depth, n, esPadrePPD(v) && hijas.length > 0 ? (abierta ? "padre" : "padre-cerrado") : null);
     if (!abierta) return fila;
     return [fila, ...hijas.map((h, i) => renderFilaTr(h, depth + 1, "", i === hijas.length - 1 ? "hija-ultima" : "hija"))];
   };
@@ -19359,7 +19366,8 @@ function ComparativoPresupuesto({ unidad, partidas, transacciones, reportes }) {
                   <td style={{ ...num, fontWeight: 700, color: colorDif(x.t.real - x.t.estimada) }}>{pct(x.t.real - x.t.estimada, x.t.estimada)}</td>
                 </tr>
               ) : ((r) => (
-                <tr key={r.clave} title={r.txs.map((t) => `${fmtFecha(t.dia)}  ${t.proveedor || ""}  ${money(t.importe, t.moneda)}${t.status === "Pagado" ? "" : " (sin pagar)"}`).join("\n") || "Sin transacciones"}>
+                <tr key={r.clave} {...(r.txs.length ? { "data-clic-fila": "", onClick: clicFila(() => alternar(r.clave)) } : {})}
+                  title={r.txs.map((t) => `${fmtFecha(t.dia)}  ${t.proveedor || ""}  ${money(t.importe, t.moneda)}${t.status === "Pagado" ? "" : " (sin pagar)"}`).join("\n") || "Sin transacciones"}>
                   <td style={num}>{m(r.estimada)}</td>
                   <td style={{ ...td, textAlign: "center" }}>
                     {r.txs.length > 0 && (
@@ -25690,7 +25698,8 @@ function FlotillaPanel({ vehiculos, vehiculosApi, mantenimientos, ubicaciones, p
                 const abierto = expandido === v.id;
                 return (
                   <React.Fragment key={v.id}>
-                    <tr data-clic-fila="" onClick={clicFila(() => setEditando(v))}>
+                    <tr data-clic-fila="" onClick={clicFila(() => (smis.length ? setExpandido(abierto ? null : v.id) : setEditando(v)))}
+                      title={smis.length ? (abierto ? "Clic para ocultar sus SMI" : "Clic para ver sus SMI") : undefined}>
                       <td style={{ ...tdStyle, textAlign: "center" }}>
                         {smis.length > 0 && (
                           <button

@@ -480,8 +480,9 @@ const uid = () => {
 // MINOR = feature nueva, PATCH = fix/ajuste menor. Se muestra en el header de
 // la app y debe ir en el nombre del archivo que se comparte (App-v1.5.0.jsx).
 // ----------------------------------------------------------------------
-const APP_VERSION = "3.37.0";
+const APP_VERSION = "3.38.0";
 const CHANGELOG = [
+  { v: "3.38.0", desc: "Regla: una transaccion solo puede estar en una partida del mes de su Dia de Pago Programado (las parcialidades PPD siguen a su compra). Al cambiar el Dia a otro mes, la partida se cambia sola a la del mismo nombre de ese mes; el selector de partidas solo ofrece las del mes y crea en ese mes; la edicion masiva hace lo mismo y avisa cuales no tienen partida en el mes; un aviso rojo bajo la partida dice si no coincide. La base de datos lo impone con 75-validar-mes-partida.sql." },
   { v: "3.37.0", desc: "Clic en filas, regla unica: si la fila tiene hijos, el clic los expande o contrae; si no, abre el registro. Partidas con transacciones ahora se expanden con el clic (el lapiz sigue editando la partida); una compra PPD sin parcialidades visibles abre su edicion; en Flotilla un vehiculo con SMI las muestra; en el Comparativo de presupuesto la fila con transacciones se expande con el clic." },
   { v: "3.36.1", desc: "Cancelar seleccionadas: despues de escribir el motivo queda al frente una ventana de avance (barra, folio en curso y errores) que no se puede cerrar hasta que terminan todas las cancelaciones; al final muestra cuantas se cancelaron y cuales fallaron." },
   { v: "3.36.0", desc: "Transacciones: boton Cancelar seleccionadas. Las registradas (con folio) no se borran; ahora se cancelan en bloque con un solo motivo, cada una con su historial y su poliza de cancelacion. Deja fuera las pagadas, las ya canceladas y los borradores (esos se eliminan), y avisa cuales ya se habian enviado a Pagos." },
@@ -1688,6 +1689,46 @@ const prefijoZonaPartida = (p) => {
 const conceptoSugeridoPartida = (p) => (p.rubro
   ? `${prefijoZonaPartida(p)}-${p.rubro}${String(p.moneda || "").toUpperCase() === "USD" ? " USD" : ""}`
   : "");
+/* v3.38.0 — Regla: la partida de una transacción es del MES de su "Día de
+   Pago Programado" (opción A de Paco: el gasto cuenta en el mes en que se
+   programa). Las parcialidades PPD siguen a su compra y no se validan. La
+   base de datos lo impone con validar_mes_partida (75-validar-mes-partida.sql); aquí se
+   corrige solo al cambiar la fecha y el selector ofrece solo ese mes. */
+const mesDeFecha = (dia) => {
+  const m = /^(\d{4})-(\d{2})/.exec(String(dia || ""));
+  return m ? { anio: Number(m[1]), mes: MESES[Number(m[2]) - 1] } : null;
+};
+const partidaEsDelMes = (p, dia) => {
+  const f = mesDeFecha(dia);
+  return !p || !f || (Number(p.anio) === f.anio && p.mes === f.mes);
+};
+/* Al cambiar el Día a otro mes, mueve la transacción a la partida del mismo
+   nombre (y moneda) de ese mes, si existe. Si no existe, la deja: el aviso
+   bajo la partida dice qué falta y la base de datos no deja guardar. */
+function ajustarPartidaAlDia(t, nuevoDia, partidas) {
+  const sig = { ...t, dia: nuevoDia };
+  if (!t.partida_id || t.transaccion_padre_id || !nuevoDia) return sig;
+  const p = partidas.find((x) => x.id === t.partida_id);
+  if (!p || partidaEsDelMes(p, nuevoDia)) return sig;
+  const f = mesDeFecha(nuevoDia);
+  const eq = partidas.find((x) => x.unidad === p.unidad && x.concepto === p.concepto
+    && Number(x.anio) === f.anio && x.mes === f.mes && mismaMoneda(x.moneda, p.moneda));
+  return eq ? { ...sig, partida_id: eq.id } : sig;
+}
+function AvisoPartidaMes({ t, partidas }) {
+  if (!t || !t.partida_id || t.transaccion_padre_id || !t.dia) return null;
+  const p = partidas.find((x) => x.id === t.partida_id);
+  if (!p || partidaEsDelMes(p, t.dia)) return null;
+  const f = mesDeFecha(t.dia);
+  return (
+    <div style={{ fontSize: 11.5, color: T.red, marginTop: 5 }}>
+      La partida es de {p.mes} {p.anio} y el Día es de {f.mes} {f.anio}: no se podrá guardar.
+      Elige una partida de {f.mes} {f.anio}{" "}
+      (no existe «{p.concepto}» en ese mes; puedes crearla desde el selector).
+    </div>
+  );
+}
+
 function cambiarConSugerencia(prev, campo, valor) {
   const sig = { ...prev, [campo]: valor };
   const actual = String(prev.concepto || "").trim();
@@ -1754,8 +1795,10 @@ function CuentasProveedorTip({ cuentas = [], seleccionadaId }) {
 
 // Botón que abre un popup con buscador para elegir una partida — más cómodo
 // que un <select> plano cuando hay muchas. Agrupa por mes, en orden cronológico.
-function PartidaPickerButton({ partidas, transacciones = [], value, onChange, placeholder = "Elegir partida…", allowClear = false, partidasApi, unidad, proyectosOpciones = [], ocultasPorMoneda = 0, moneda, origenTransaccion, abrirEnCrear = false, onAbierto }) {
+function PartidaPickerButton({ partidas, transacciones = [], value, onChange, placeholder = "Elegir partida…", allowClear = false, partidasApi, unidad, proyectosOpciones = [], ocultasPorMoneda = 0, moneda, origenTransaccion, abrirEnCrear = false, onAbierto, fechaTransaccion }) {
   const [open, setOpen] = useState(false);
+  /* v3.38.0: con fecha de transacción, solo se ofrecen partidas de su mes. */
+  const periodoFijo = mesDeFecha(fechaTransaccion);
   const [busqueda, setBusqueda] = useState("");
   const [filtroRubro, setFiltroRubro] = useState("Todos");
   const [filtroMes, setFiltroMes] = useState("Todos");
@@ -1768,8 +1811,8 @@ function PartidaPickerButton({ partidas, transacciones = [], value, onChange, pl
      para que la selección actual se vea. */
   const abrir = () => {
     const hoy = new Date();
-    setFiltroAnio(String(seleccionada?.anio || hoy.getFullYear()));
-    setFiltroMes(seleccionada?.mes || MESES[hoy.getMonth()]);
+    setFiltroAnio(String(periodoFijo?.anio || seleccionada?.anio || hoy.getFullYear()));
+    setFiltroMes(periodoFijo?.mes || seleccionada?.mes || MESES[hoy.getMonth()]);
     setOpen(true);
   };
 
@@ -1780,6 +1823,7 @@ function PartidaPickerButton({ partidas, transacciones = [], value, onChange, pl
     && (filtroAnio === "Todos" || String(p.anio) === filtroAnio)));
 
   const filtradas = partidas.filter((p) => {
+    if (periodoFijo && (Number(p.anio) !== periodoFijo.anio || p.mes !== periodoFijo.mes)) return false;
     if (filtroRubro !== "Todos" && p.rubro !== filtroRubro) return false;
     if (filtroAnio !== "Todos" && String(p.anio) !== filtroAnio) return false;
     if (filtroMes !== "Todos" && p.mes !== filtroMes) return false;
@@ -1816,8 +1860,8 @@ function PartidaPickerButton({ partidas, transacciones = [], value, onChange, pl
   const nuevaPartidaBlank = {
     // Siempre el mes y año en curso (pedido de Paco, v2.98.5). Antes tomaba
     // el día de pago de la transacción, o Enero si no tenía.
-    mes: MESES[new Date().getMonth()],
-    anio: new Date().getFullYear(),
+    mes: periodoFijo?.mes || MESES[new Date().getMonth()],
+    anio: periodoFijo?.anio || new Date().getFullYear(),
     concepto: conceptoSugeridoPartida({ rubro: RUBROS[0]?.rubro || "", unidad, zonaOrigen: origenTransaccion?.zona || "", moneda: origenTransaccion?.moneda || moneda || "MXP" }),
     unidad,
     // Solo para armar el nombre: no se guarda en la partida.
@@ -2003,12 +2047,12 @@ function PartidaPickerButton({ partidas, transacciones = [], value, onChange, pl
                   <TextInput autoFocus value={nuevaPartida.concepto} onChange={(e) => setNuevaPartida({ ...nuevaPartida, concepto: e.target.value })} />
                 </Field>
                 <Field label="Mes">
-                  <Select value={nuevaPartida.mes} onChange={(e) => setNuevaPartida((prev) => (editando ? { ...prev, mes: e.target.value } : cambiarConSugerencia(prev, "mes", e.target.value)))}>
+                  <Select value={nuevaPartida.mes} disabled={!!periodoFijo && !editando} title={periodoFijo && !editando ? "Es el mes del Día de la transacción" : undefined} onChange={(e) => setNuevaPartida((prev) => (editando ? { ...prev, mes: e.target.value } : cambiarConSugerencia(prev, "mes", e.target.value)))}>
                     {MESES.map((m) => <option key={m}>{m}</option>)}
                   </Select>
                 </Field>
                 <Field label="Año">
-                  <TextInput type="number" value={nuevaPartida.anio} onChange={(e) => setNuevaPartida((prev) => (editando ? { ...prev, anio: e.target.value } : cambiarConSugerencia(prev, "anio", e.target.value)))} />
+                  <TextInput type="number" value={nuevaPartida.anio} disabled={!!periodoFijo && !editando} onChange={(e) => setNuevaPartida((prev) => (editando ? { ...prev, anio: e.target.value } : cambiarConSugerencia(prev, "anio", e.target.value)))} />
                 </Field>
                 <Field label="Rubro">
                   <Select value={nuevaPartida.rubro} onChange={(e) => setNuevaPartida((prev) => (editando ? { ...prev, rubro: e.target.value } : cambiarConSugerencia(prev, "rubro", e.target.value)))}>
@@ -2071,14 +2115,16 @@ function PartidaPickerButton({ partidas, transacciones = [], value, onChange, pl
                   <option>Todos</option>
                   {rubrosDisponibles.map((r) => <option key={r}>{r}</option>)}
                 </Select>
-                <Select value={filtroMes} onChange={(e) => setFiltroMes(e.target.value)} style={{ width: 130 }} title="Mes">
+                <Select value={filtroMes} disabled={!!periodoFijo} onChange={(e) => setFiltroMes(e.target.value)} style={{ width: 130 }}
+                  title={periodoFijo ? "Solo partidas del mes del Día de la transacción" : "Mes"}>
                   <option>Todos</option>
                   {/* Si el mes elegido no tiene partidas en el año, se conserva
                       como opción para no mostrar un valor que el control no tiene. */}
                   {filtroMes !== "Todos" && !mesesDisponibles.includes(filtroMes) && <option>{filtroMes}</option>}
                   {mesesDisponibles.map((m) => <option key={m}>{m}</option>)}
                 </Select>
-                <Select value={filtroAnio} onChange={(e) => setFiltroAnio(e.target.value)} style={{ width: 90 }} title="Año">
+                <Select value={filtroAnio} disabled={!!periodoFijo} onChange={(e) => setFiltroAnio(e.target.value)} style={{ width: 90 }}
+                  title={periodoFijo ? "Solo partidas del mes del Día de la transacción" : "Año"}>
                   <option>Todos</option>
                   {aniosDisponibles.map((a) => <option key={a}>{a}</option>)}
                 </Select>
@@ -2120,10 +2166,11 @@ function PartidaPickerButton({ partidas, transacciones = [], value, onChange, pl
                       <>
                         No hay partidas en {filtroMes === "Todos" ? "" : filtroMes + " "}{filtroAnio === "Todos" ? "" : filtroAnio}
                         {busqueda.trim() ? " con esa búsqueda" : ""}.{" "}
+                        {periodoFijo ? <span>Créala con «+ Nueva partida»: la transacción solo puede ir en una partida de su mes.</span> : (
                         <button type="button" onClick={() => { setFiltroMes("Todos"); setFiltroAnio("Todos"); }}
                           style={{ background: "none", border: "none", color: T.accent, cursor: "pointer", fontSize: 12, padding: 0 }}>
                           Ver todos los periodos
-                        </button>
+                        </button>)}
                       </>
                     ) : "Sin resultados"}
                   </div>
@@ -3896,9 +3943,14 @@ function ClonarMensualesDialog({ transacciones, partidas, partidasApi, transacci
       alert("Hay renglones marcados sin día de pago o con importe en cero."); return;
     }
     const fuera = marcadas.filter((f) => idxMesDia(val(f).dia) !== destino);
+    /* v3.38.0: la partida de cada clon es de ${mesD}; una fecha de otro mes
+       ya no se puede guardar (regla partida = mes del Día). */
+    if (fuera.length) {
+      alert(`${fuera.length} tienen una fecha fuera de ${mesD} ${anioD}. Su partida es de ${mesD}, así que su Día también debe serlo: corrige esas fechas.`);
+      return;
+    }
     if (!confirm(`Se van a crear ${marcadas.length} transacción(es) como borrador para ${mesD} ${anioD}` +
       (nuevas.length ? `, y ${nuevas.length} partida(s) nueva(s) en ese mes` : "") + "." +
-      (fuera.length ? `\n\nOJO: ${fuera.length} quedarán programadas fuera de ${mesD} ${anioD} por la fecha que les pusiste.` : "") +
       "\n\n¿Continuar?")) return;
     setOcupado(true);
     let hechas = 0;
@@ -10023,8 +10075,10 @@ function TransaccionQuickEditModal({ transaccion, onClose, transaccionesApi, pro
             partidasApi={partidasApi}
             unidad={unidad}
             value={form.partida_id || ""}
+            fechaTransaccion={form.transaccion_padre_id ? undefined : form.dia}
             onChange={(id) => setForm({ ...form, partida_id: id })}
           />
+          <AvisoPartidaMes t={form} partidas={partidasUnidad} />
           {form.partida_id !== transaccion.partida_id && (
             <div style={{ fontSize: 11.5, color: T.amberDim, marginTop: 5 }}>
               Al guardar, la transacción pasa a la partida elegida y deja de aparecer en la que estás viendo.
@@ -10032,7 +10086,7 @@ function TransaccionQuickEditModal({ transaccion, onClose, transaccionesApi, pro
           )}
         </Field>
         <Field label="Día de Pago Programado">
-          <TextInput type="date" value={form.dia || ""} onChange={(e) => setForm({ ...form, dia: e.target.value })} />
+          <TextInput type="date" value={form.dia || ""} onChange={(e) => setForm(ajustarPartidaAlDia(form, e.target.value, partidasUnidad))} />
         </Field>
         <Field label="Solicitante">
           <TextInput value={form.solicitante || ""} onChange={(e) => setForm({ ...form, solicitante: e.target.value })} />
@@ -13991,6 +14045,7 @@ function TransaccionesTab({ unidad, unidades, partidas, partidasApi, transaccion
           moneda={t.moneda}
           origenTransaccion={t}
           abrirEnCrear={filaCreandoPartida === t.id}
+          fechaTransaccion={t.transaccion_padre_id ? undefined : t.dia}
           onAbierto={() => setFilaCreandoPartida(null)}
           transacciones={transUnidad.filter((x) => !estaCancelada(x))}
           partidasApi={partidasApi}
@@ -14079,6 +14134,7 @@ function TransaccionesTab({ unidad, unidades, partidas, partidasApi, transaccion
           unidad={unidad}
           proyectosOpciones={marcadoresProyecto}
           value={t.partida_id || ""}
+          fechaTransaccion={t.transaccion_padre_id ? undefined : t.dia}
           allowClear
           onChange={(nuevoId) => {
             const nuevaPartida = partidasUnidad.find((p) => p.id === nuevoId);
@@ -15193,11 +15249,20 @@ function TransaccionesTab({ unidad, unidades, partidas, partidasApi, transaccion
       return;
     }
     setAplicandoMasivo(true);
+    const sinPartidaDelMes = [];
     try {
       for (const id of seleccionadas) {
         const t = transUnidad.find((x) => x.id === id);
         if (pagadasSel.some((x) => x.id === id) || excluir.has(id)) continue;
         let p = parche;
+        /* v3.38.0: al reprogramar a otro mes, cada una pasa a la partida del
+           mismo nombre de ese mes; si no existe, esa se deja como estaba. */
+        if (parche.dia && t && t.partida_id && !t.transaccion_padre_id) {
+          const aj = ajustarPartidaAlDia(t, parche.dia, partidasUnidad);
+          const pa = partidasUnidad.find((x) => x.id === aj.partida_id);
+          if (!partidaEsDelMes(pa, parche.dia)) { sinPartidaDelMes.push(`${t.folio_transaccion || t.proveedor} (${pa?.concepto || "?"})`); continue; }
+          if (aj.partida_id !== t.partida_id) p = { ...p, partida_id: aj.partida_id };
+        }
         /* Al pasar a Pagado, cada transacción en USD sin tipo de cambio toma
            el del DOF de SU fecha de pago. Al dejar de estar pagada, se borra. */
         if (parche.status === "Pagado" && t && monedaNorm(t.moneda) === "USD" && !(Number(t.tipo_cambio) > 0)) {
@@ -15209,6 +15274,10 @@ function TransaccionesTab({ unidad, unidades, partidas, partidasApi, transaccion
       }
       setEditandoMasivo(false);
       setSeleccionadas(new Set());
+      if (sinPartidaDelMes.length) {
+        const f = mesDeFecha(parche.dia);
+        alert(`${sinPartidaDelMes.length} no se cambiaron porque su partida no existe en ${f.mes} ${f.anio}:\n\n${sinPartidaDelMes.join("\n")}\n\nCrea esas partidas en ${f.mes} y vuelve a aplicar el cambio.`);
+      }
     } catch (err) {
       alert("No se pudo actualizar: " + (err.message || err));
     } finally {
@@ -16033,8 +16102,10 @@ function TransaccionesTab({ unidad, unidades, partidas, partidasApi, transaccion
                   unidad={unidad}
                   proyectosOpciones={marcadoresProyecto}
                   value={form.partida_id}
+                  fechaTransaccion={form.dia}
                   onChange={(id) => setForm({ ...form, partida_id: id })}
                 />}
+                {!esParcialidad(form) && <AvisoPartidaMes t={form} partidas={partidasUnidad} />}
               </Field>
               <Field label="¿Qué rubro aplica? — busca por palabra" style={{ gridColumn: "span 4" }}>
                 <BuscadorRubro
@@ -16248,7 +16319,7 @@ function TransaccionesTab({ unidad, unidades, partidas, partidasApi, transaccion
             <SeccionForm id="pago" titulo="Importe y pago" abierta={seccionAbierta("pago")} onAlternar={() => alternarSeccion("pago")}
               resumen={[form.importe ? money(form.importe, form.moneda) : null, form.status, form.dia ? `programado ${fmtFecha(form.dia)}` : null].filter(Boolean).join(" · ")} bloqueado={bloqueoForm}>
               <Field label="Día de Pago Programado">
-                <TextInput type="date" value={form.dia} onChange={(e) => setForm({ ...form, dia: e.target.value })} />
+                <TextInput type="date" value={form.dia} onChange={(e) => setForm(ajustarPartidaAlDia(form, e.target.value, partidasUnidad))} />
               </Field>
               {!esPadrePPD(form) && !esParcialidad(form) && (
                 <Field label="Se repite">

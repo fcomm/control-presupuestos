@@ -480,8 +480,9 @@ const uid = () => {
 // MINOR = feature nueva, PATCH = fix/ajuste menor. Se muestra en el header de
 // la app y debe ir en el nombre del archivo que se comparte (App-v1.5.0.jsx).
 // ----------------------------------------------------------------------
-const APP_VERSION = "3.38.0";
+const APP_VERSION = "3.39.0";
 const CHANGELOG = [
+  { v: "3.39.0", desc: "Solicitudes: boton Desde factura o cotizacion. El XML del CFDI se lee exacto en el navegador; un PDF o foto se lee con IA (funcion leer-documento de Supabase con la API de Claude, Haiku y opcion de releer con Sonnet). Muestra proveedor (ligado al catalogo por RFC o nombre), conceptos y totales, y abre la Nueva solicitud prellenada con el documento adjunto como Cotizacion o factura. Nada se guarda sin revisar." },
   { v: "3.38.0", desc: "Regla: una transaccion solo puede estar en una partida del mes de su Dia de Pago Programado (las parcialidades PPD siguen a su compra). Al cambiar el Dia a otro mes, la partida se cambia sola a la del mismo nombre de ese mes; el selector de partidas solo ofrece las del mes y crea en ese mes; la edicion masiva hace lo mismo y avisa cuales no tienen partida en el mes; un aviso rojo bajo la partida dice si no coincide. La base de datos lo impone con 75-validar-mes-partida.sql." },
   { v: "3.37.0", desc: "Clic en filas, regla unica: si la fila tiene hijos, el clic los expande o contrae; si no, abre el registro. Partidas con transacciones ahora se expanden con el clic (el lapiz sigue editando la partida); una compra PPD sin parcialidades visibles abre su edicion; en Flotilla un vehiculo con SMI las muestra; en el Comparativo de presupuesto la fila con transacciones se expande con el clic." },
   { v: "3.36.1", desc: "Cancelar seleccionadas: despues de escribir el motivo queda al frente una ventana de avance (barra, folio en curso y errores) que no se puede cerrar hasta que terminan todas las cancelaciones; al final muestra cuantas se cancelaron y cuales fallaron." },
@@ -20667,12 +20668,231 @@ async function siguienteConsecutivoSolicitud(unidad, anio, inicial, reinicia) {
   return Math.max(ultimo === null ? 1 : ultimo + 1, Number(inicial) || 1);
 }
 
+/* -----------------------------------------------------------------------
+   v3.39.0 — Solicitud a partir de una factura o cotización.
+   El XML de un CFDI se lee exacto en el navegador (sin costo). Un PDF o una
+   imagen se manda a la función leer-documento de Supabase, que usa la API de
+   Claude (Haiku por omisión; Sonnet para documentos difíciles). Lo leído
+   NUNCA se guarda solo: abre el formulario de Nueva solicitud prellenado, el
+   documento queda adjunto como "Cotización o factura", y quien captura
+   revisa y completa (solicitante, zona, proyecto, justificación).
+   ----------------------------------------------------------------------- */
+const attrCFDI = (el, n) => (el ? el.getAttribute(n) || "" : "");
+function leerCFDI(xml) {
+  const doc = new DOMParser().parseFromString(xml, "application/xml");
+  if (doc.getElementsByTagName("parsererror").length) throw new Error("El XML no se pudo leer.");
+  const tag = (n, raiz = doc) => [...raiz.getElementsByTagNameNS("*", n)];
+  const comp = tag("Comprobante")[0];
+  if (!comp) throw new Error("El XML no es un CFDI: no trae cfdi:Comprobante.");
+  const emisor = tag("Emisor")[0];
+  const nodoConceptos = [...comp.children].find((c) => c.localName === "Conceptos");
+  const conceptos = nodoConceptos ? [...nodoConceptos.children].filter((c) => c.localName === "Concepto").map((c) => {
+    const cant = Number(attrCFDI(c, "Cantidad")) || 0;
+    const neto = (Number(attrCFDI(c, "Importe")) || 0) - (Number(attrCFDI(c, "Descuento")) || 0);
+    return {
+      numero_parte: attrCFDI(c, "NoIdentificacion"), descripcion: attrCFDI(c, "Descripcion"),
+      cantidad: cant, unidad: attrCFDI(c, "Unidad") || attrCFDI(c, "ClaveUnidad"),
+      precio_unitario: cant ? neto / cant : neto, importe: neto,
+    };
+  }) : [];
+  // Solo los impuestos del comprobante (no los de cada concepto).
+  const imp = [...comp.children].find((c) => c.localName === "Impuestos");
+  const traslados = imp ? tag("Traslado", imp) : [];
+  const retenciones = imp ? tag("Retencion", imp) : [];
+  const ivaT = traslados.find((t) => attrCFDI(t, "Impuesto") === "002" && attrCFDI(t, "TipoFactor") !== "Exento");
+  const ret = (clave) => retenciones.filter((r) => attrCFDI(r, "Impuesto") === clave)
+    .reduce((s, r) => s + (Number(attrCFDI(r, "Importe")) || 0), 0);
+  const moneda = attrCFDI(comp, "Moneda") || "MXN";
+  return {
+    tipo: "factura",
+    proveedor_nombre: attrCFDI(emisor, "Nombre"), proveedor_rfc: attrCFDI(emisor, "Rfc"),
+    folio: [attrCFDI(comp, "Serie"), attrCFDI(comp, "Folio")].filter(Boolean).join("-"),
+    fecha: attrCFDI(comp, "Fecha").slice(0, 10),
+    moneda: moneda === "USD" ? "USD" : moneda === "MXN" ? "MXN" : "OTRA",
+    conceptos,
+    subtotal: (Number(attrCFDI(comp, "SubTotal")) || 0) - (Number(attrCFDI(comp, "Descuento")) || 0),
+    iva_tasa: ivaT ? Math.round(Number(attrCFDI(ivaT, "TasaOCuota")) * 100) : 0,
+    iva: imp ? Number(attrCFDI(imp, "TotalImpuestosTrasladados")) || 0 : 0,
+    ret_isr: ret("001"), ret_iva: ret("002"),
+    total: Number(attrCFDI(comp, "Total")) || 0,
+    uuid: attrCFDI(tag("TimbreFiscalDigital")[0], "UUID"),
+    notas: "",
+  };
+}
+const archivoABase64 = (file) => new Promise((ok, mal) => {
+  const r = new FileReader();
+  r.onload = () => ok(String(r.result).split(",")[1] || "");
+  r.onerror = () => mal(r.error);
+  r.readAsDataURL(file);
+});
+const normProveedor = (s) => String(s || "").toUpperCase().normalize("NFD").replace(/[̀-ͯ]/g, "")
+  .replace(/[^A-Z0-9 ]/g, " ")
+  .replace(/\b(S ?A ?P ?I|S ?A ?B|S ?A|S ?DE ?R ?L|R ?L|S ?C|C ?V|DE|MI)\b/g, " ")
+  .replace(/\s+/g, " ").trim();
+function buscarProveedorCatalogo(d, lista) {
+  const rfc = String(d.proveedor_rfc || "").toUpperCase().trim();
+  if (rfc) { const p = lista.find((x) => String(x.rfc || "").toUpperCase().trim() === rfc); if (p) return { p, por: "RFC" }; }
+  const n = normProveedor(d.proveedor_nombre);
+  if (!n) return null;
+  const igual = lista.find((x) => normProveedor(x.nombre) === n);
+  if (igual) return { p: igual, por: "nombre" };
+  const parecido = n.length >= 6 && lista.find((x) => { const m = normProveedor(x.nombre); return m.length >= 6 && (m.includes(n) || n.includes(m)); });
+  return parecido ? { p: parecido, por: "nombre parecido" } : null;
+}
+function prellenadoDeDocumento(d, match, origen, archivos) {
+  const num = (v) => String(Number((Number(v) || 0).toFixed(4)));
+  const tipoTxt = d.tipo === "factura" ? "Factura" : d.tipo === "cotizacion" ? "Cotización" : "Documento";
+  const nombre = match?.p?.nombre || d.proveedor_nombre || "";
+  const sumaConceptos = (d.conceptos || []).reduce((s, c) => s + (Number(c.cantidad) || 0) * (Number(c.precio_unitario) || 0), 0);
+  const cuadra = Math.abs(sumaConceptos - (Number(d.subtotal) || 0)) <= 1;
+  return {
+    id: uid(),
+    archivos,
+    cabecera: {
+      proveedor_sugerido: nombre,
+      divisa: d.moneda === "USD" ? "USD" : "MXP",
+      iva_tasa: Number(d.iva_tasa) > 0 ? Number(d.iva_tasa) : 16,
+      sin_impuesto: !(Number(d.iva_tasa) > 0),
+      ret_isr: Number(d.ret_isr) || "", ret_iva: Number(d.ret_iva) || "",
+      descripcion_general: `${tipoTxt}${d.folio ? " " + d.folio : ""}${nombre ? " de " + nombre : ""}`.slice(0, 200),
+    },
+    conceptos: (d.conceptos || []).filter((c) => String(c.descripcion || "").trim()).map((c) => ({
+      numero_parte: c.numero_parte || "", descripcion: String(c.descripcion).trim(), notas: "", enlace: "",
+      cantidad: num(c.cantidad || 1), unidad_medida: c.unidad || "Pza", precio_unitario: num(c.precio_unitario),
+    })),
+    aviso: [
+      `Prellenada desde ${archivos.map((a) => a.name).join(", ")} (${origen}).`,
+      match ? `Proveedor del catálogo: ${match.p.nombre} (por ${match.por}).` : `«${d.proveedor_nombre || "sin nombre"}» no está en el catálogo de proveedores${d.proveedor_rfc ? " (RFC " + d.proveedor_rfc + ")" : ""}.`,
+      cuadra ? "" : `OJO: los conceptos suman ${numMx(sumaConceptos)} y el documento dice subtotal ${numMx(d.subtotal)}.`,
+      d.moneda === "OTRA" ? "OJO: el documento no está en pesos ni dólares." : "",
+      d.notas ? `Notas de la lectura: ${d.notas}` : "",
+      "Revisa conceptos e importes; completa solicitante, zona, proyecto y justificación.",
+    ].filter(Boolean).join(" "),
+  };
+}
+
+function SolicitudDesdeDocumentoModal({ unidad, onClose, onListo }) {
+  const [archivos, setArchivos] = useState([]);
+  const [proveedores, setProveedores] = useState([]);
+  const [leyendo, setLeyendo] = useState("");
+  const [error, setError] = useState("");
+  const [res, setRes] = useState(null); // { datos, origen, esIA }
+  const ref = useRef(null);
+  useEffect(() => {
+    supabase.from("proveedores").select("id, nombre, rfc").eq("unidad", unidad)
+      .then(({ data }) => setProveedores(data || []));
+  }, [unidad]);
+
+  const leer = async (modelo = "haiku") => {
+    setError(""); setRes(null);
+    const xml = archivos.find((a) => /\.xml$/i.test(a.name) || a.type.includes("xml"));
+    try {
+      if (xml) {
+        setLeyendo("Leyendo el XML del CFDI…");
+        const datos = leerCFDI(await xml.text());
+        setRes({ datos, origen: "XML del CFDI, lectura exacta", esIA: false });
+        return;
+      }
+      const doc = archivos.find((a) => a.type === "application/pdf" || /^image\/(jpeg|png|webp|gif)$/.test(a.type));
+      if (!doc) { setError("Elige un XML, un PDF o una imagen (JPG, PNG)."); return; }
+      setLeyendo(`Leyendo ${doc.name} con IA (${modelo === "sonnet" ? "Sonnet" : "Haiku"})… puede tardar unos segundos.`);
+      const archivo_base64 = await archivoABase64(doc);
+      const { data, error: e } = await supabase.functions.invoke("leer-documento", {
+        body: { archivo_base64, media_type: doc.type, modelo },
+      });
+      if (e) {
+        let msg = e.message;
+        try { const j = await e.context?.json?.(); if (j?.error) msg = j.error; } catch { /* se ignora */ }
+        throw new Error(msg);
+      }
+      if (data?.error) throw new Error(data.error);
+      setRes({ datos: data.datos, origen: `leído con IA, ${data.modelo}`, esIA: true });
+    } catch (err) {
+      setError(err.message || String(err));
+    } finally {
+      setLeyendo("");
+    }
+  };
+
+  const d = res?.datos;
+  const match = d ? buscarProveedorCatalogo(d, proveedores) : null;
+  const sumaConceptos = d ? (d.conceptos || []).reduce((s, c) => s + (Number(c.cantidad) || 0) * (Number(c.precio_unitario) || 0), 0) : 0;
+  const td = { padding: "6px 8px", borderBottom: `1px solid ${T.borderSoft}`, fontSize: 12 };
+  const num = { ...td, textAlign: "right", fontFamily: T.fontMono, whiteSpace: "nowrap" };
+
+  return (
+    <Modal title="Nueva solicitud desde factura o cotización" width={860} cerrarAlHacerClicFuera={!leyendo}
+      subtitle="XML del CFDI: lectura exacta. PDF o imagen: se lee con IA y tú revisas antes de guardar."
+      onClose={() => { if (!leyendo) onClose(); }}>
+      <input ref={ref} type="file" multiple accept=".xml,.pdf,.jpg,.jpeg,.png,.webp" style={{ display: "none" }}
+        onChange={(e) => { setArchivos([...(e.target.files || [])]); setRes(null); setError(""); e.target.value = ""; }} />
+      <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap", marginBottom: 12 }}>
+        <Button variant="ghost" onClick={() => ref.current?.click()} disabled={!!leyendo}>Elegir archivo(s)…</Button>
+        <span style={{ fontSize: 12, color: T.textDim }}>
+          {archivos.length ? archivos.map((a) => a.name).join(" · ") : "Factura (XML y/o PDF) o cotización (PDF o foto). Si eliges XML y PDF de la misma factura, se lee el XML y se adjuntan los dos."}
+        </span>
+        {archivos.length > 0 && !res && <Button onClick={() => leer("haiku")} disabled={!!leyendo}>Leer</Button>}
+      </div>
+      {leyendo && <div style={{ fontSize: 12.5, color: T.accent, marginBottom: 10 }}>{leyendo}</div>}
+      {error && <div style={{ fontSize: 12.5, color: T.red, marginBottom: 10, whiteSpace: "pre-wrap" }}>{error}</div>}
+      {d && (
+        <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))", gap: 8, fontSize: 12.5 }}>
+            <div><span style={{ color: T.textFaint }}>Proveedor</span><div style={{ fontWeight: 600 }}>{d.proveedor_nombre || "—"}</div>
+              <div style={{ fontSize: 11.5, color: match ? T.teal : T.amber }}>
+                {match ? `En catálogo: ${match.p.nombre} (por ${match.por})` : "No está en el catálogo de proveedores"}
+              </div></div>
+            <div><span style={{ color: T.textFaint }}>RFC</span><div style={{ fontFamily: T.fontMono }}>{d.proveedor_rfc || "—"}</div></div>
+            <div><span style={{ color: T.textFaint }}>{d.tipo === "factura" ? "Factura" : d.tipo === "cotizacion" ? "Cotización" : "Documento"}</span>
+              <div style={{ fontFamily: T.fontMono }}>{d.folio || "—"}{d.fecha ? ` · ${fmtFecha(d.fecha)}` : ""}</div></div>
+            <div><span style={{ color: T.textFaint }}>Moneda</span><div>{d.moneda}</div></div>
+          </div>
+          <div style={{ maxHeight: 300, overflowY: "auto", border: `1px solid ${T.border}`, borderRadius: 6 }}>
+            <table style={{ width: "100%", borderCollapse: "collapse" }}>
+              <thead><tr>{["No. parte", "Descripción", "Cant.", "Unidad", "P. unitario", "Importe"].map((h) => (
+                <th key={h} style={{ ...td, textAlign: "left", color: T.textFaint, fontWeight: 600, position: "sticky", top: 0, background: T.panel }}>{h}</th>))}</tr></thead>
+              <tbody>{(d.conceptos || []).map((c, i) => (
+                <tr key={i}>
+                  <td style={{ ...td, fontFamily: T.fontMono }}>{c.numero_parte || ""}</td>
+                  <td style={td}>{c.descripcion}</td>
+                  <td style={num}>{c.cantidad}</td>
+                  <td style={td}>{c.unidad || ""}</td>
+                  <td style={num}>{numMx(c.precio_unitario)}</td>
+                  <td style={num}>{numMx((Number(c.cantidad) || 0) * (Number(c.precio_unitario) || 0))}</td>
+                </tr>))}</tbody>
+            </table>
+          </div>
+          <div style={{ display: "flex", gap: 18, justifyContent: "flex-end", fontSize: 12.5, fontFamily: T.fontMono, flexWrap: "wrap" }}>
+            <span>Subtotal {numMx(d.subtotal)}</span>
+            <span>IVA {d.iva_tasa || 0}% {numMx(d.iva)}</span>
+            {Number(d.ret_isr) > 0 && <span>Ret. ISR {numMx(d.ret_isr)}</span>}
+            {Number(d.ret_iva) > 0 && <span>Ret. IVA {numMx(d.ret_iva)}</span>}
+            <b>Total {numMx(d.total)} {d.moneda}</b>
+          </div>
+          {Math.abs(sumaConceptos - (Number(d.subtotal) || 0)) > 1 && (
+            <div style={{ fontSize: 12, color: T.amber }}>Los conceptos suman {numMx(sumaConceptos)} y el subtotal del documento es {numMx(d.subtotal)}: revisa al capturar.</div>
+          )}
+          {d.notas && <div style={{ fontSize: 12, color: T.textDim }}>Notas de la lectura: {d.notas}</div>}
+          <div style={{ fontSize: 11, color: T.textFaint }}>Fuente: {res.origen}.</div>
+          <div style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
+            {res.esIA && <Button variant="ghost" onClick={() => leer("sonnet")} disabled={!!leyendo}>Volver a leer con Sonnet</Button>}
+            <Button variant="ghost" onClick={onClose} disabled={!!leyendo}>Cancelar</Button>
+            <Button onClick={() => onListo(prellenadoDeDocumento(d, match, res.origen, archivos))} disabled={!!leyendo || !(d.conceptos || []).length}>
+              Crear solicitud con esto
+            </Button>
+          </div>
+        </div>
+      )}
+    </Modal>
+  );
+}
+
 /**
  * Alta y edición con el mismo formulario. Con dos, habría que mantener los
  * dos iguales cada vez que cambie un campo — y el día que dejaran de estarlo,
  * lo capturado y lo corregido empezarían a diferir sin que nadie lo note.
  */
-function NuevaSolicitudPanel({ unidad, session, parametros, correos, proyectos, zonas, onGuardada, onCancelar, solicitud = null, conceptosIniciales = null }) {
+function NuevaSolicitudPanel({ unidad, session, parametros, correos, proyectos, zonas, onGuardada, onCancelar, solicitud = null, conceptosIniciales = null, prellenado = null }) {
   const hoy = hoyISO();
   const editando = !!solicitud;
   /* El id se genera al abrir la pantalla, no al guardar: es lo que permite
@@ -20700,6 +20920,7 @@ function NuevaSolicitudPanel({ unidad, session, parametros, correos, proyectos, 
     folio_usuario: "", descripcion_general: "", justificacion: "", proveedor_sugerido: "",
     fecha_solicitud: hoy, divisa: "MXP", iva_tasa: 16, sin_impuesto: false,
     ret_isr: "", ret_iva: "",
+    ...(prellenado?.cabecera || {}),
   }));
   /* `_id` recuerda de qué fila vino cada concepto: sin eso, guardar obligaría
      a borrar todos y reinsertarlos, y las transacciones que más adelante
@@ -20718,7 +20939,9 @@ function NuevaSolicitudPanel({ unidad, session, parametros, correos, proyectos, 
           unidad_medida: c.unidad_medida || "",
           precio_unitario: c.precio_unitario != null ? limpiarDecimal3(String(Number(c.precio_unitario))) : "",
         }))
-      : [conceptoBlank()]);
+      : (prellenado?.conceptos?.length
+        ? prellenado.conceptos.map((c) => ({ ...conceptoBlank(), ...c, _k: uid() }))
+        : [conceptoBlank()]));
   const [guardando, setGuardando] = useState(false);
   const [error, setError] = useState("");
 
@@ -20730,6 +20953,28 @@ function NuevaSolicitudPanel({ unidad, session, parametros, correos, proyectos, 
     setSpecs(Object.fromEntries((data || []).map((a) => [a.entidad_id, a])));
   };
   useEffect(() => { if (editando) cargarSpecs(); }, []);
+  /* v3.39.0: el documento del que se prellenó queda adjunto como "Cotización
+     o factura". Un ref evita subirlo dos veces si el efecto corre de nuevo. */
+  const [adjVersion, setAdjVersion] = useState(0);
+  const [adjuntandoDoc, setAdjuntandoDoc] = useState(false);
+  const docSubido = useRef(false);
+  useEffect(() => {
+    if (editando || !prellenado?.archivos?.length || docSubido.current) return;
+    docSubido.current = true;
+    (async () => {
+      setAdjuntandoDoc(true);
+      try {
+        for (const archivo of prellenado.archivos) {
+          await subirAdjunto({ archivo, entidad: "solicitud", entidadId: solicitudId, categoria: "cotizacion", unidad, carpeta: solicitudId });
+        }
+      } catch (err) {
+        setError("No se pudo adjuntar el documento: " + (err.message || err));
+      } finally {
+        setAdjuntandoDoc(false);
+        setAdjVersion((v) => v + 1);
+      }
+    })();
+  }, []);
 
   const vehicular = f.tipo_solicitud === "mantenimiento_vehicular";
   const tot = totalesSolicitud(conceptos, f.iva_tasa, f.sin_impuesto, f.ret_isr, f.ret_iva);
@@ -20894,6 +21139,11 @@ function NuevaSolicitudPanel({ unidad, session, parametros, correos, proyectos, 
           </div>
         }
       >
+        {prellenado?.aviso && !editando && (
+          <div style={{ fontSize: 12.5, color: T.text, background: T.accentBg, border: `1px solid ${T.accent}55`, borderRadius: 6, padding: "8px 10px", marginBottom: 12 }}>
+            📄 {prellenado.aviso}{adjuntandoDoc ? " Adjuntando el documento…" : ""}
+          </div>
+        )}
         <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: 14 }}>
           <Field label="Solicitante *">
             <Select value={f.correo_solicitante} onChange={(e) => elegirCorreo(e.target.value)}>
@@ -21038,6 +21288,7 @@ function NuevaSolicitudPanel({ unidad, session, parametros, correos, proyectos, 
       </Panel>
 
       <AdjuntosPanel
+        key={adjVersion}
         entidad="solicitud"
         entidadId={solicitudId}
         unidad={unidad}
@@ -23001,6 +23252,8 @@ function TableroSolicitudes({ filas, onMover, onAbrir }) {
 function SolicitudesTab({ unidad, session, unidades = [], proyectos = [], zonas = [], onConvertir }) {
   const [sub, setSub] = useSessionState("ss-solicitudes-sub", "bandeja");
   const [capturando, setCapturando] = useState(false);
+  const [desdeDoc, setDesdeDoc] = useState(false);
+  const [prellenado, setPrellenado] = useState(null);
   const [abierta, setAbierta] = useState(null);
   const [editando, setEditando] = useState(null);
   const [parametros, setParametros] = useState(null);
@@ -23134,12 +23387,19 @@ function SolicitudesTab({ unidad, session, unidades = [], proyectos = [], zonas 
         </Modal>
       )}
 
+      {desdeDoc && (
+        <SolicitudDesdeDocumentoModal unidad={unidad} onClose={() => setDesdeDoc(false)}
+          onListo={(p) => { setDesdeDoc(false); setPrellenado(p); setCapturando(true); }} />
+      )}
+
       {sub === "bandeja" && !editando && capturando && parametros && (
         <NuevaSolicitudPanel
+          key={prellenado?.id || "nueva"}
           unidad={unidad} session={session} parametros={parametros}
           correos={correos} proyectos={proyectos} zonas={zonas}
-          onCancelar={() => setCapturando(false)}
-          onGuardada={(s) => { setCapturando(false); recargar(); alert(`Guardada como ${s.folio}.`); }}
+          prellenado={prellenado}
+          onCancelar={() => { setCapturando(false); setPrellenado(null); }}
+          onGuardada={(s) => { setCapturando(false); setPrellenado(null); recargar(); alert(`Guardada como ${s.folio}.`); }}
         />
       )}
 
@@ -23148,7 +23408,11 @@ function SolicitudesTab({ unidad, session, unidades = [], proyectos = [], zonas 
           title={`Solicitudes de ${unidad}`}
           subtitle={`${visibles.length}${hayFiltro ? ` de ${recientes.length}` : ""} · $${numMx(sumaVisible)}`}
           right={
-            <Button onClick={() => setCapturando(true)} disabled={!parametros}>+ Nueva solicitud</Button>
+            <div style={{ display: "flex", gap: 8 }}>
+              <Button variant="ghost" onClick={() => setDesdeDoc(true)} disabled={!parametros}
+                title="Lee una factura (XML/PDF) o una cotización (PDF/foto) y abre la solicitud prellenada">📄 Desde factura o cotización</Button>
+              <Button onClick={() => { setPrellenado(null); setCapturando(true); }} disabled={!parametros}>+ Nueva solicitud</Button>
+            </div>
           }
         >
           <div style={{ display: "flex", gap: 3, marginBottom: 12, background: T.panelAlt,

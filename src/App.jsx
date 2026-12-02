@@ -480,8 +480,9 @@ const uid = () => {
 // MINOR = feature nueva, PATCH = fix/ajuste menor. Se muestra en el header de
 // la app y debe ir en el nombre del archivo que se comparte (App-v1.5.0.jsx).
 // ----------------------------------------------------------------------
-const APP_VERSION = "3.39.0";
+const APP_VERSION = "3.39.1";
 const CHANGELOG = [
+  { v: "3.39.1", desc: "Solicitudes: al guardar (alta o edicion) desde la app se genera el PDF oficial en el expediente, como ya hacia el formulario publico. Antes solo lo hacia el boton PDF al expediente, y una solicitud capturada en la app disparaba la alerta falta el PDF oficial y retenia el acuse." },
   { v: "3.39.0", desc: "Solicitudes: boton Desde factura o cotizacion. El XML del CFDI se lee exacto en el navegador; un PDF o foto se lee con IA (funcion leer-documento de Supabase con la API de Claude, Haiku y opcion de releer con Sonnet). Muestra proveedor (ligado al catalogo por RFC o nombre), conceptos y totales, y abre la Nueva solicitud prellenada con el documento adjunto como Cotizacion o factura. Nada se guarda sin revisar." },
   { v: "3.38.0", desc: "Regla: una transaccion solo puede estar en una partida del mes de su Dia de Pago Programado (las parcialidades PPD siguen a su compra). Al cambiar el Dia a otro mes, la partida se cambia sola a la del mismo nombre de ese mes; el selector de partidas solo ofrece las del mes y crea en ese mes; la edicion masiva hace lo mismo y avisa cuales no tienen partida en el mes; un aviso rojo bajo la partida dice si no coincide. La base de datos lo impone con 75-validar-mes-partida.sql." },
   { v: "3.37.0", desc: "Clic en filas, regla unica: si la fila tiene hijos, el clic los expande o contrae; si no, abre el registro. Partidas con transacciones ahora se expanden con el clic (el lapiz sigue editando la partida); una compra PPD sin parcialidades visibles abre su edicion; en Flotilla un vehiculo con SMI las muestra; en el Comparativo de presupuesto la fila con transacciones se expande con el clic." },
@@ -21008,6 +21009,28 @@ function NuevaSolicitudPanel({ unidad, session, parametros, correos, proyectos, 
     const conValor = conceptos.filter((c) => String(c.descripcion).trim());
     if (!conValor.length) { alert("Captura al menos un concepto con descripción."); return; }
 
+    /* v3.39.1: el PDF oficial se genera al guardar desde la app, igual que
+       en el formulario público. Antes solo lo hacía el botón "PDF al
+       expediente" del detalle, y una solicitud capturada aquí disparaba la
+       alerta "falta el PDF oficial" y retenía el acuse al solicitante. */
+    const pdfAlExpediente = async (sol) => {
+      try {
+        let cc = "";
+        if (sol.proyecto) {
+          const { data: pr } = await supabase.from("proyectos").select("centro_costo")
+            .eq("unidad", sol.unidad).eq("nombre", sol.proyecto).maybeSingle();
+          cc = pr?.centro_costo || "";
+        }
+        await guardarPdfEnDrive(sol, conValor.map((c, i) => ({
+          orden: i + 1, numero_parte: c.numero_parte, descripcion: c.descripcion, notas: c.notas,
+          cantidad: Number(c.cantidad) || 0, unidad_medida: unidadNormalizada(c.unidad_medida),
+          precio_unitario: Number(c.precio_unitario) || 0, subtotal: subtotalConcepto(c),
+        })), cc);
+      } catch (err) {
+        alert(`La solicitud se guardó, pero no se pudo dejar su PDF en el expediente (${err.message || err}). Ábrela y usa "PDF al expediente".`);
+      }
+    };
+
     setGuardando(true);
     setError("");
     try {
@@ -21061,6 +21084,7 @@ function NuevaSolicitudPanel({ unidad, session, parametros, correos, proyectos, 
             : await supabase.from("solicitud_conceptos").insert({ id: c._k, solicitud_id: solicitud.id, ...fila });
           if (r.error) throw r.error;
         }
+        await pdfAlExpediente(data);
         onGuardada(data);
         return;
       }
@@ -21115,6 +21139,7 @@ function NuevaSolicitudPanel({ unidad, session, parametros, correos, proyectos, 
       const { error: e2 } = await supabase.from("solicitud_conceptos").insert(lineas);
       if (e2) throw e2;
 
+      await pdfAlExpediente(guardada);
       onGuardada(guardada);
     } catch (err) {
       setError(err.message || String(err));

@@ -480,8 +480,9 @@ const uid = () => {
 // MINOR = feature nueva, PATCH = fix/ajuste menor. Se muestra en el header de
 // la app y debe ir en el nombre del archivo que se comparte (App-v1.5.0.jsx).
 // ----------------------------------------------------------------------
-const APP_VERSION = "3.39.1";
+const APP_VERSION = "3.39.2";
 const CHANGELOG = [
+  { v: "3.39.2", desc: "Detalle de solicitud: el boton Guardar y cerrar ya no queda desactivado cuando no hay cambios; en ese caso dice Cerrar y solo cierra." },
   { v: "3.39.1", desc: "Solicitudes: al guardar (alta o edicion) desde la app se genera el PDF oficial en el expediente, como ya hacia el formulario publico. Antes solo lo hacia el boton PDF al expediente, y una solicitud capturada en la app disparaba la alerta falta el PDF oficial y retenia el acuse." },
   { v: "3.39.0", desc: "Solicitudes: boton Desde factura o cotizacion. El XML del CFDI se lee exacto en el navegador; un PDF o foto se lee con IA (funcion leer-documento de Supabase con la API de Claude, Haiku y opcion de releer con Sonnet). Muestra proveedor (ligado al catalogo por RFC o nombre), conceptos y totales, y abre la Nueva solicitud prellenada con el documento adjunto como Cotizacion o factura. Nada se guarda sin revisar." },
   { v: "3.38.0", desc: "Regla: una transaccion solo puede estar en una partida del mes de su Dia de Pago Programado (las parcialidades PPD siguen a su compra). Al cambiar el Dia a otro mes, la partida se cambia sola a la del mismo nombre de ese mes; el selector de partidas solo ofrece las del mes y crea en ese mes; la edicion masiva hace lo mismo y avisa cuales no tienen partida en el mes; un aviso rojo bajo la partida dice si no coincide. La base de datos lo impone con 75-validar-mes-partida.sql." },
@@ -22534,8 +22535,11 @@ function SolicitudDetallePanel({ solicitud, session, onVolver, onCambiada, onEdi
       </Panel>
 
       <div style={{ display: "flex", gap: 10, alignItems: "center", paddingTop: 4 }}>
-        <Button onClick={guardar} disabled={!cambio || guardando}>
-          {guardando ? "Guardando…" : "Guardar y cerrar"}
+        {/* v3.39.2: sin cambios, el botón cierra en vez de quedar desactivado
+            (se veía como "no funciona"). Con cambios, guarda y cierra. */}
+        <Button onClick={() => (cambio ? guardar() : onVolver())} disabled={guardando}
+          title={cambio ? "Guarda el estado y las notas, y cierra" : "No hay cambios de estado ni notas: solo cierra"}>
+          {guardando ? "Guardando…" : cambio ? "Guardar y cerrar" : "Cerrar"}
         </Button>
         <Button variant="ghost" onClick={onVolver}>Cancelar</Button>
         {/* Se mira el estado GUARDADO: convertir con un cambio de estado a

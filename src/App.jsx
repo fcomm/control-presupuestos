@@ -480,8 +480,9 @@ const uid = () => {
 // MINOR = feature nueva, PATCH = fix/ajuste menor. Se muestra en el header de
 // la app y debe ir en el nombre del archivo que se comparte (App-v1.5.0.jsx).
 // ----------------------------------------------------------------------
-const APP_VERSION = "3.39.2";
+const APP_VERSION = "3.39.3";
 const CHANGELOG = [
+  { v: "3.39.3", desc: "Eliminar transacciones: si un borrado no se aplica (por permisos o porque la fila ya no existe) la app ahora lo dice y la fila no desaparece de la pantalla. Antes el error se ignoraba y parecia eliminada aunque siguiera en la base." },
   { v: "3.39.2", desc: "Detalle de solicitud: el boton Guardar y cerrar ya no queda desactivado cuando no hay cambios; en ese caso dice Cerrar y solo cierra." },
   { v: "3.39.1", desc: "Solicitudes: al guardar (alta o edicion) desde la app se genera el PDF oficial en el expediente, como ya hacia el formulario publico. Antes solo lo hacia el boton PDF al expediente, y una solicitud capturada en la app disparaba la alerta falta el PDF oficial y retenia el acuse." },
   { v: "3.39.0", desc: "Solicitudes: boton Desde factura o cotizacion. El XML del CFDI se lee exacto en el navegador; un PDF o foto se lee con IA (funcion leer-documento de Supabase con la API de Claude, Haiku y opcion de releer con Sonnet). Muestra proveedor (ligado al catalogo por RFC o nombre), conceptos y totales, y abre la Nueva solicitud prellenada con el documento adjunto como Cotizacion o factura. Nada se guarda sin revisar." },
@@ -14331,14 +14332,18 @@ function TransaccionesTab({ unidad, unidades, partidas, partidasApi, transaccion
       + (registradas.length ? `\n\nSe van a CONSERVAR ${registradas.length} registradas: esas se cancelan, no se borran.` : "");
     if (!confirm(`¿Eliminar ${borrables.length} borrador(es) por ${money(total)}? Esto no se puede deshacer.${aviso}`)) return;
     setEliminando(true);
+    const fallas = [];
     try {
       for (const t of borrables) {
-        await transaccionesApi.remove(t.id).catch(() => {});
+        await transaccionesApi.remove(t.id)
+          .catch((err) => fallas.push(`${t.folio_transaccion || t.proveedor || "Borrador"}: ${err.message || err}`));
       }
       setSeleccionadas(new Set());
     } finally {
       setEliminando(false);
     }
+    // v3.39.3: antes los errores se tragaban y parecía que todo se había borrado.
+    if (fallas.length) alert(`${borrables.length - fallas.length} eliminada(s). No se pudieron eliminar ${fallas.length}:\n\n${fallas.join("\n")}`);
   };
 
 
@@ -16000,9 +16005,12 @@ function TransaccionesTab({ unidad, unidades, partidas, partidasApi, transaccion
           onConfirmar={async () => {
             const { borrables } = confirmandoEliminarSV;
             setConfirmandoEliminarSV(null);
+            const fallas = [];
             for (const t of borrables) {
-              await transaccionesApi.remove(t.id).catch(() => {});
+              await transaccionesApi.remove(t.id)
+                .catch((err) => fallas.push(`${t.folio_transaccion || t.proveedor || "Borrador"}: ${err.message || err}`));
             }
+            if (fallas.length) alert(`No se pudieron eliminar ${fallas.length}:\n\n${fallas.join("\n")}`);
           }}
         />
       )}

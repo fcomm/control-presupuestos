@@ -150,8 +150,14 @@ export function useCollection(table, orderBy = "created_at", options = {}) {
   }, [table, withAudit, currentUserId, llave]);
 
   const remove = useCallback(async (id) => {
-    const { error: err } = await supabase.from(table).delete().eq(llave, id);
+    /* v3.39.3: se pide de vuelta lo borrado. Un borrado que las reglas de
+       seguridad (RLS) no permiten no da error: simplemente no borra nada. Antes
+       la fila se quitaba de la pantalla igual y parecía eliminada. */
+    const { data, error: err } = await supabase.from(table).delete().eq(llave, id).select(llave);
     if (err) { setError(err); throw err; }
+    if (!data || !data.length) {
+      throw new Error("No se eliminó: no tienes permiso para borrarlo o ya no existe.");
+    }
     setRows((current) => current.filter((r) => r[llave] !== id));
   }, [table, llave]);
 

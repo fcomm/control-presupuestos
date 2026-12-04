@@ -480,8 +480,9 @@ const uid = () => {
 // MINOR = feature nueva, PATCH = fix/ajuste menor. Se muestra en el header de
 // la app y debe ir en el nombre del archivo que se comparte (App-v1.5.0.jsx).
 // ----------------------------------------------------------------------
-const APP_VERSION = "3.40.1";
+const APP_VERSION = "3.41.0";
 const CHANGELOG = [
+  { v: "3.41.0", desc: "Pegar desde Excel: cada fila busca transacciones del mismo mes (del Dia de pago del bloque, misma compania y moneda) que parezcan ser la misma por proveedor, concepto e importe. La mejor coincidencia fuerte se propone sola en la nueva columna Ya existe en el mes y la fila ACTUALIZA la existente (importe, dia, factura, forma y metodo de pago) en vez de insertar otra; si la existente ya esta pagada, la fila se omite. Se puede elegir otra coincidencia o insertar como nueva." },
   { v: "3.40.1", desc: "Encabezados de grupo con esquinas redondeadas y borde completo, y un pequeno espacio antes de cada subgrupo para que se lean como bloques separados." },
   { v: "3.40.0", desc: "Tablas agrupadas: mas contraste entre grupos y registros. Los encabezados de grupo se tinen con el color de su nivel (antes un gris casi igual al de los registros), llevan la etiqueta del campo (Dia de pago, Zona...) y un borde de su color; los registros conservan el fondo neutro y su riel de color es mas grueso con margen antes del contenido." },
   { v: "3.39.3", desc: "Eliminar transacciones: si un borrado no se aplica (por permisos o porque la fila ya no existe) la app ahora lo dice y la fila no desaparece de la pantalla. Antes el error se ignoraba y parecia eliminada aunque siguiera en la base." },
@@ -12302,6 +12303,42 @@ function PegarTransaccionesPanel({ unidad, partidas, proveedores, cuentas = [], 
 
   const setCelda = (i, key, v) => setFilas((fs) => fs.map((f, j) => (j === i ? { ...f, [key]: v } : f)));
 
+  /* v3.41.0 — Coincidencias con lo que ya está capturado en el mes del Día de
+     pago del bloque (misma compañía y moneda, sin canceladas ni parcialidades).
+     Evita insertar una transacción que ya se tenía contemplada (por ejemplo
+     las del presupuesto mensual cargadas como borradores): la fila puede
+     ACTUALIZAR la existente en vez de crear otra. Puntaje: proveedor (hasta
+     3), palabras del concepto en común (hasta 3) e importe parecido (hasta 2). */
+  const mesBloque = String(dia || "").slice(0, 7);
+  const existentesMes = mesBloque ? transacciones.filter((t) => t.unidad_detectada === unidad && !t.transaccion_padre_id
+    && !estaCancelada(t) && mismaMoneda(t.moneda, moneda) && String(t.dia || "").slice(0, 7) === mesBloque) : [];
+  const palabrasDe = (s) => new Set(String(s || "").toUpperCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^A-Z0-9 ]/g, " ").split(/\s+/).filter((w) => w.length >= 4));
+  const buscarCoincidencias = (prov, proveedorTxt, concepto, importe) => {
+    const pBuscado = normProveedor(prov ? prov.nombre : proveedorTxt);
+    const wBuscadas = palabrasDe(concepto);
+    return existentesMes.map((t) => {
+      let score = 0;
+      const motivos = [];
+      const pT = normProveedor(t.proveedor);
+      if (prov && t.proveedor_id === prov.id) { score += 3; motivos.push("proveedor"); }
+      else if (pBuscado && pT && (pT === pBuscado || (Math.min(pT.length, pBuscado.length) >= 6 && (pT.includes(pBuscado) || pBuscado.includes(pT))))) { score += 2; motivos.push("proveedor"); }
+      const wT = palabrasDe(t.concepto_detallado);
+      const comunes = [...wBuscadas].filter((w) => wT.has(w)).length;
+      const sim = wBuscadas.size && wT.size ? comunes / Math.min(wBuscadas.size, wT.size) : 0;
+      if (sim > 0) { score += 3 * sim; if (sim >= 0.34) motivos.push("concepto"); }
+      const imp = Number(t.importe) || 0;
+      if (importe > 0 && imp > 0) {
+        const rel = Math.abs(imp - importe) / Math.max(imp, importe);
+        if (rel <= 0.005) { score += 2; motivos.push("importe"); }
+        else if (rel <= 0.10) { score += 1; motivos.push("importe parecido"); }
+      }
+      return { t, score, motivos };
+    }).filter((c) => c.score >= 3 && c.motivos.length >= 2)
+      .sort((a, b) => b.score - a.score).slice(0, 4);
+  };
+  const etiquetaExistente = (t) => `${t.folio_transaccion || "borrador"} · ${t.proveedor || "—"} · ${money(t.importe, t.moneda)} · ${String(t.concepto_detallado || "").slice(0, 40)}`;
+
   /* Pegar desde la celda (fila i, columna c): como en Excel, el bloque se
      acomoda hacia la derecha y hacia abajo, y se agregan las filas que falten.
      Si trae los encabezados, se saltan. */
@@ -12408,9 +12445,37 @@ function PegarTransaccionesPanel({ unidad, partidas, proveedores, cuentas = [], 
     const metodo = cruzarCatalogoPago(String(f.metodo_pago || "").trim(), METODOS_PAGO);
     if (!metodo.reconocido) avisos.push(`Método de pago «${f.metodo_pago}» no reconocido.`);
     const ctasProv = prov ? cuentas.filter((ct) => ct.proveedor_id === prov.id && (ct.divisa || "MXP").toUpperCase() === moneda) : [];
+    /* ¿Ya está contemplada? Con f._match sin tocar se propone sola la mejor
+       coincidencia fuerte (con proveedor) que ninguna fila anterior haya tomado;
+       "" = el usuario eligió insertarla como nueva. */
+    const coinc = errores.length ? [] : buscarCoincidencias(prov, proveedorTxt, concepto, importe);
+    const usadas = usoBloque.get("__usadas") || new Set();
+    usoBloque.set("__usadas", usadas);
+    let existente = null;
+    if (f._match === undefined) {
+      const mejor = coinc.find((c) => c.score >= 4.5 && c.motivos.includes("proveedor") && !usadas.has(c.t.id));
+      existente = mejor ? mejor.t : null;
+    } else if (f._match) {
+      existente = existentesMes.find((t) => t.id === f._match) || null;
+    }
+    if (existente) {
+      usadas.add(existente.id);
+      if (existente.status === "Pagado") {
+        return { errores, avisos, prov, coinc, existente, omitir: true };
+      }
+      const patch = { importe: Math.round(importe * 100) / 100, dia: dia || existente.dia };
+      if (String(f.folio_factura || "").trim()) patch.folio_factura = String(f.folio_factura).trim();
+      if (forma.reconocido && fp) patch.forma_pago = forma.valor;
+      if (metodo.reconocido && String(f.metodo_pago || "").trim()) patch.metodo_pago = metodo.valor;
+      if (String(f.solicitante || "").trim() && !existente.solicitante) patch.solicitante = String(f.solicitante).trim();
+      if (String(f.area || "").trim() && !existente.area) patch.area = String(f.area).trim();
+      if (prov && !existente.proveedor_id) { patch.proveedor_id = prov.id; patch.proveedor = prov.nombre; }
+      const cambios = Object.keys(patch).filter((k) => String(patch[k] ?? "") !== String(existente[k] ?? ""));
+      return { errores, avisos, prov, coinc, existente, patch, cambios };
+    }
     const cats = partidaSel ? (RUBROS.find((r) => r.rubro === partidaSel.rubro)?.categorias || CATEGORIAS_TODAS) : CATEGORIAS_TODAS;
     return {
-      errores, avisos, prov,
+      errores, avisos, prov, coinc,
       registro: errores.length ? null : {
         id: uid(), folio_transaccion: null, registrada_en: null,
         unidad_detectada: unidad, partida_id: partidaSel ? partidaSel.id : null,
@@ -12433,15 +12498,19 @@ function PegarTransaccionesPanel({ unidad, partidas, proveedores, cuentas = [], 
   const usoBloque = new Map();
   const analisis = filas.map((f) => analizar(f, usoBloque));
   const listas = analisis.filter((a) => a.registro);
+  const actualizar = analisis.filter((a) => a.patch);
+  const omitidas = analisis.filter((a) => a.omitir);
   const conError = analisis.filter((a) => a.errores && a.errores.length);
   const total = listas.reduce((s, a) => s + a.registro.importe, 0);
 
   const nParc = listas.filter((a) => a.esParcialidad).length;
   const insertar = async () => {
     setAviso(null);
-    if (!listas.length) { setAviso({ tono: "red", texto: "No hay filas listas para insertar. Pega la tabla o corrige las que están en rojo." }); return; }
+    if (!listas.length && !actualizar.length) { setAviso({ tono: "red", texto: "No hay filas listas para insertar ni para actualizar. Pega la tabla o corrige las que están en rojo." }); return; }
     if (!confirm(
       `Se van a insertar ${listas.length} transacción(es) de ${unidad} en ${moneda}, por ${money(total, moneda)}, como BORRADORES.\n\n` +
+      (actualizar.length ? `${actualizar.length} fila(s) ya estaban contempladas en el mes: se ACTUALIZA la existente (importe, día y datos de pago) en vez de crear otra.\n` : "") +
+      (omitidas.length ? `${omitidas.length} fila(s) coinciden con transacciones ya PAGADAS: se omiten.\n` : "") +
       (nParc ? `${nParc} entran como parcialidades de su compra PPD (con la partida y los datos de la compra).\n` : "") +
       (listas.length > nParc
         ? (partidaSel ? `Las demás quedan en la partida ${partidaSel.folio || partidaSel.concepto}.` : "Las demás quedan SIN partida: asígnasela a cada una en la tabla.")
@@ -12450,14 +12519,17 @@ function PegarTransaccionesPanel({ unidad, partidas, proveedores, cuentas = [], 
       "\n\n¿Continuar?")) return;
     setInsertando(true);
     try {
-      await transaccionesApi.bulkInsert(listas.map((a) => a.registro));
+      if (listas.length) await transaccionesApi.bulkInsert(listas.map((a) => a.registro));
+      for (const a of actualizar) await transaccionesApi.update(a.existente.id, a.patch);
       // Se quitan las insertadas; las que tenían error se quedan para corregirlas.
       setFilas((fs) => {
-        const quedan = fs.filter((_, j) => !analisis[j].registro && !analisis[j].vacia && !analisis[j].ignorar);
+        const quedan = fs.filter((_, j) => !analisis[j].registro && !analisis[j].patch && !analisis[j].omitir && !analisis[j].vacia && !analisis[j].ignorar);
         return quedan.length ? [...quedan, ...Array.from({ length: 3 }, filaPegarVacia)] : Array.from({ length: 12 }, filaPegarVacia);
       });
       setAviso({ tono: "teal", texto:
-        `Listo: se insertaron ${listas.length} transacción(es) por ${money(total, moneda)} como borradores. ` +
+        `Listo: se insertaron ${listas.length} transacción(es) por ${money(total, moneda)} como borradores` +
+        (actualizar.length ? ` y se actualizaron ${actualizar.length} que ya estaban contempladas` : "") +
+        (omitidas.length ? `; se omitieron ${omitidas.length} ya pagadas` : "") + ". " +
         "Están en la pestaña General (filtra por el día de pago programado). Ahí complétalas" +
         (partidaSel ? "" : ", asígnales partida") + " y regístralas para darles folio." });
     } catch (err) {
@@ -12497,11 +12569,12 @@ function PegarTransaccionesPanel({ unidad, partidas, proveedores, cuentas = [], 
       </div>
 
       <div style={{ overflowX: "auto", border: `1px solid ${T.border}`, borderRadius: 8 }}>
-        <table style={{ borderCollapse: "collapse", tableLayout: "fixed", minWidth: COLS_PEGAR.reduce((s, c) => s + c.w, 0) + 480 }}>
+        <table style={{ borderCollapse: "collapse", tableLayout: "fixed", minWidth: COLS_PEGAR.reduce((s, c) => s + c.w, 0) + 760 }}>
           <colgroup>
             <col style={{ width: 34 }} />
             {COLS_PEGAR.map((c) => <col key={c.key} style={{ width: c.w }} />)}
             <col style={{ width: 220 }} />
+            <col style={{ width: 280 }} />
             <col style={{ width: 196 }} />
             <col style={{ width: 30 }} />
           </colgroup>
@@ -12516,6 +12589,8 @@ function PegarTransaccionesPanel({ unidad, partidas, proveedores, cuentas = [], 
               ))}
               <th style={{ ...thStyle, padding: "8px 7px", color: COLOR_PPD }}
                 title="Lo marcas tú: si este pago es parcialidad de una compra PPD ya registrada">Parcialidad de</th>
+              <th style={{ ...thStyle, padding: "8px 7px", color: T.amber }}
+                title="Transacciones del mismo mes (del Día de pago) que parecen ser esta misma: elige una para actualizarla en vez de insertar otra">¿Ya existe en el mes?</th>
               <th style={{ ...thStyle, padding: "8px 7px" }}>Revisión</th>
               <th style={{ ...thStyle, padding: "8px 4px" }}></th>
             </tr>
@@ -12550,8 +12625,35 @@ function PegarTransaccionesPanel({ unidad, partidas, proveedores, cuentas = [], 
                       ))}
                     </select>
                   </td>
+                  <td style={{ padding: 0, borderBottom: `1px solid ${T.borderSoft}`, borderLeft: `1px solid ${T.borderSoft}`,
+                               background: a.existente ? `${T.amber}16` : undefined }}>
+                    {!f._padreId && !a.vacia && !a.ignorar && (a.coinc?.length || a.existente) ? (
+                      <select value={a.existente ? a.existente.id : ""} aria-label={`Ya existe, fila ${i + 1}`}
+                        onChange={(e) => setCelda(i, "_match", e.target.value)}
+                        style={{ ...celdaInput, cursor: "pointer", color: a.existente ? T.amber : T.textFaint }}>
+                        <option value="">— No, insertar como nueva —</option>
+                        {(a.coinc || []).map((c) => (
+                          <option key={c.t.id} value={c.t.id}>
+                            {c.t.status === "Pagado" ? "(pagada) " : ""}{etiquetaExistente(c.t)} — coincide {c.motivos.join(", ")}
+                          </option>
+                        ))}
+                        {a.existente && !(a.coinc || []).some((c) => c.t.id === a.existente.id) && (
+                          <option value={a.existente.id}>{etiquetaExistente(a.existente)}</option>
+                        )}
+                      </select>
+                    ) : (!f._padreId && !a.vacia && !a.ignorar && !a.errores?.length
+                      ? <span style={{ fontSize: 11, color: T.textFaint, padding: "0 7px" }}>Sin coincidencias en el mes</span> : null)}
+                  </td>
                   <td style={{ padding: "5px 7px", fontSize: 11, lineHeight: 1.4, borderBottom: `1px solid ${T.borderSoft}`, borderLeft: `1px solid ${T.borderSoft}` }}>
                     {a.vacia ? null
+                      : a.omitir ? <span style={{ color: T.textDim }}>Ya existe y está pagada ({a.existente.folio_transaccion}): se omite.</span>
+                      : a.patch ? (
+                        <span style={{ color: T.amber }}>
+                          Ya contemplada: se actualiza {a.existente.folio_transaccion || "el borrador"}
+                          {a.cambios.length ? ` (${a.cambios.join(", ")})` : " (sin cambios)"}
+                          {a.existente.enviado_pagos_at ? ". OJO: ya se envió a Pagos." : "."}
+                        </span>
+                      )
                       : a.ignorar ? <span style={{ color: T.textDim }}>{a.ignorar}</span>
                       : a.errores.length ? <span style={{ color: T.red }}>{a.errores.join(" ")}</span>
                       : a.esParcialidad ? (
@@ -12586,8 +12688,10 @@ function PegarTransaccionesPanel({ unidad, partidas, proveedores, cuentas = [], 
           {listas.length} lista(s){nParc ? ` (${nParc} parcialidades)` : ""}{conError.length ? ` · ${conError.length} con error` : ""} · Total{" "}
           <b style={{ fontFamily: T.fontMono, color: T.text }}>{money(total, moneda)} {moneda}</b>
         </span>
-        <Button disabled={insertando || !listas.length} onClick={insertar}>
-          {insertando ? "Insertando…" : `Insertar ${listas.length || ""} como borradores`}
+        <Button disabled={insertando || (!listas.length && !actualizar.length)} onClick={insertar}>
+          {insertando ? "Guardando…" : actualizar.length
+            ? `Insertar ${listas.length} y actualizar ${actualizar.length}`
+            : `Insertar ${listas.length || ""} como borradores`}
         </Button>
       </div>
       <div style={{ fontSize: 11.5, color: T.textFaint, marginTop: 8 }}>

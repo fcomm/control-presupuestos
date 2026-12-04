@@ -480,8 +480,9 @@ const uid = () => {
 // MINOR = feature nueva, PATCH = fix/ajuste menor. Se muestra en el header de
 // la app y debe ir en el nombre del archivo que se comparte (App-v1.5.0.jsx).
 // ----------------------------------------------------------------------
-const APP_VERSION = "3.39.3";
+const APP_VERSION = "3.40.0";
 const CHANGELOG = [
+  { v: "3.40.0", desc: "Tablas agrupadas: mas contraste entre grupos y registros. Los encabezados de grupo se tinen con el color de su nivel (antes un gris casi igual al de los registros), llevan la etiqueta del campo (Dia de pago, Zona...) y un borde de su color; los registros conservan el fondo neutro y su riel de color es mas grueso con margen antes del contenido." },
   { v: "3.39.3", desc: "Eliminar transacciones: si un borrado no se aplica (por permisos o porque la fila ya no existe) la app ahora lo dice y la fila no desaparece de la pantalla. Antes el error se ignoraba y parecia eliminada aunque siguiera en la base." },
   { v: "3.39.2", desc: "Detalle de solicitud: el boton Guardar y cerrar ya no queda desactivado cuando no hay cambios; en ese caso dice Cerrar y solo cierra." },
   { v: "3.39.1", desc: "Solicitudes: al guardar (alta o edicion) desde la app se genera el PDF oficial en el expediente, como ya hacia el formulario publico. Antes solo lo hacia el boton PDF al expediente, y una solicitud capturada en la app disparaba la alerta falta el PDF oficial y retenia el acuse." },
@@ -7786,7 +7787,9 @@ try {
   if (typeof document !== "undefined" && !document.getElementById("estilo-guia-grupo")) {
     const st = document.createElement("style");
     st.id = "estilo-guia-grupo";
-    st.textContent = "tr[data-guia] > td:first-child { box-shadow: inset 3px 0 0 var(--guia); }";
+    /* v3.40.0: el riel de los registros es más grueso y deja un margen claro
+       antes del contenido, para que se lean como "hijos" del grupo. */
+    st.textContent = "tr[data-guia] > td:first-child { box-shadow: inset 4px 0 0 var(--guia); padding-left: 14px; }";
     document.head.appendChild(st);
   }
 } catch { /* sin DOM */ }
@@ -7808,7 +7811,10 @@ function buildGroupedTrs(node, path, collapsed, toggleGroup, colSpan, depth, ren
   const campoSuma = node.sumField || null;
   let out = [];
   const nivel = Math.min(depth, 2);
-  const bgShade = depth === 0 ? T.accentBg : T.niveles[Math.min(depth - 1, 2)];
+  /* v3.40.0: los encabezados de grupo se tiñen con el color de su nivel (antes
+     un gris casi igual al de los registros) y llevan la etiqueta del campo por
+     el que se agrupa. Los registros conservan el fondo neutro de la tabla. */
+  const tinte = (color) => (depth === 0 ? `${color}33` : `${color}1F`);
   const valueFontSize = [16, 13, 12][nivel];
   const valueFontWeight = [700, 700, 600][nivel];
   const rowPadding = depth === 0 ? "13px 10px" : "8px 10px";
@@ -7817,6 +7823,8 @@ function buildGroupedTrs(node, path, collapsed, toggleGroup, colSpan, depth, ren
   node.entries.forEach((entry, idx) => {
     const groupPath = `${path}/${node.key}:${entry.value}`;
     const levelColor = depth === 0 ? T.accent : COLORES_SUBGRUPO[idx % COLORES_SUBGRUPO.length];
+    const bgShade = tinte(levelColor);
+    const bordeH = depth === 0 ? `2px solid ${T.accent}` : `1px solid ${levelColor}66`;
     // Espacio entre grupos del mismo nivel, para que cada uno se lea como un
     // bloque: más amplio entre los del primer nivel, menor entre subgrupos.
     if (idx > 0) {
@@ -7842,8 +7850,8 @@ function buildGroupedTrs(node, path, collapsed, toggleGroup, colSpan, depth, ren
             padding: rowPadding,
             paddingLeft: 14 + depth * 22,
             borderLeft: `${borderWidth}px solid ${levelColor}`,
-            borderBottom: `1px solid ${depth === 0 ? `${T.accent}55` : T.border}`,
-            borderTop: depth === 0 ? `1px solid ${T.accent}55` : undefined,
+            borderBottom: bordeH,
+            borderTop: depth === 0 ? bordeH : undefined,
           }}
         >
           <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
@@ -7862,6 +7870,10 @@ function buildGroupedTrs(node, path, collapsed, toggleGroup, colSpan, depth, ren
               );
             })()}
             <span style={{ color: depth === 0 ? T.accent : T.textFaint, fontSize: depth === 0 ? 11 : 9.5, width: 12, flexShrink: 0 }}>{isCollapsed ? "▶" : "▼"}</span>
+            <span style={{ fontSize: 9.5, fontWeight: 700, letterSpacing: "0.07em", textTransform: "uppercase",
+                           color: levelColor, border: `1px solid ${levelColor}88`, borderRadius: 4, padding: "1px 6px", flexShrink: 0 }}>
+              {fieldLabels[node.key] || node.key}
+            </span>
             <span style={{ fontSize: valueFontSize, fontWeight: valueFontWeight, color: depth === 0 ? T.text : levelColor, flexShrink: 0 }}>
               {valorGrupoLegible(entry.value)}
             </span>
@@ -7884,7 +7896,7 @@ function buildGroupedTrs(node, path, collapsed, toggleGroup, colSpan, depth, ren
         </td>
         {enColumna && (
           <td style={{ ...tdStyle, background: bgShade, padding: rowPadding,
-                       borderBottom: `1px solid ${depth === 0 ? `${T.accent}55` : T.border}`, borderTop: depth === 0 ? `1px solid ${T.accent}55` : undefined,
+                       borderBottom: bordeH, borderTop: depth === 0 ? bordeH : undefined,
                        fontSize: depth === 0 ? 14 : 12, fontWeight: depth === 0 ? 700 : 600, fontFamily: T.fontMono,
                        color: depth === 0 ? T.text : T.textDim }}>
             {contenidoResumen}
@@ -7892,7 +7904,7 @@ function buildGroupedTrs(node, path, collapsed, toggleGroup, colSpan, depth, ren
         )}
         {enColumna && posResumen.despues > 0 && (
           <td colSpan={posResumen.despues} style={{ ...tdStyle, background: bgShade, padding: rowPadding,
-                       borderBottom: `1px solid ${depth === 0 ? `${T.accent}55` : T.border}`, borderTop: depth === 0 ? `1px solid ${T.accent}55` : undefined }} />
+                       borderBottom: bordeH, borderTop: depth === 0 ? bordeH : undefined }} />
         )}
       </tr>
     );

@@ -480,8 +480,9 @@ const uid = () => {
 // MINOR = feature nueva, PATCH = fix/ajuste menor. Se muestra en el header de
 // la app y debe ir en el nombre del archivo que se comparte (App-v1.5.0.jsx).
 // ----------------------------------------------------------------------
-const APP_VERSION = "3.40.0";
+const APP_VERSION = "3.40.1";
 const CHANGELOG = [
+  { v: "3.40.1", desc: "Encabezados de grupo con esquinas redondeadas y borde completo, y un pequeno espacio antes de cada subgrupo para que se lean como bloques separados." },
   { v: "3.40.0", desc: "Tablas agrupadas: mas contraste entre grupos y registros. Los encabezados de grupo se tinen con el color de su nivel (antes un gris casi igual al de los registros), llevan la etiqueta del campo (Dia de pago, Zona...) y un borde de su color; los registros conservan el fondo neutro y su riel de color es mas grueso con margen antes del contenido." },
   { v: "3.39.3", desc: "Eliminar transacciones: si un borrado no se aplica (por permisos o porque la fila ya no existe) la app ahora lo dice y la fila no desaparece de la pantalla. Antes el error se ignoraba y parecia eliminada aunque siguiera en la base." },
   { v: "3.39.2", desc: "Detalle de solicitud: el boton Guardar y cerrar ya no queda desactivado cuando no hay cambios; en ese caso dice Cerrar y solo cierra." },
@@ -7825,10 +7826,14 @@ function buildGroupedTrs(node, path, collapsed, toggleGroup, colSpan, depth, ren
     const levelColor = depth === 0 ? T.accent : COLORES_SUBGRUPO[idx % COLORES_SUBGRUPO.length];
     const bgShade = tinte(levelColor);
     const bordeH = depth === 0 ? `2px solid ${T.accent}` : `1px solid ${levelColor}66`;
+    // v3.40.1: esquinas redondeadas; la primera celda lleva las izquierdas y la última las derechas.
+    const radio = depth === 0 ? 10 : 7;
+    const ladoIzq = { borderTop: bordeH, borderTopLeftRadius: radio, borderBottomLeftRadius: radio };
+    const ladoDer = { borderRight: bordeH, borderTopRightRadius: radio, borderBottomRightRadius: radio };
     // Espacio entre grupos del mismo nivel, para que cada uno se lea como un
     // bloque: más amplio entre los del primer nivel, menor entre subgrupos.
-    if (idx > 0) {
-      out.push(<tr key={`${groupPath}-esp`} aria-hidden="true"><td colSpan={colSpan} style={{ height: depth === 0 ? 16 : 8, padding: 0, border: "none", background: "transparent" }} /></tr>);
+    if (idx > 0 || depth > 0) {
+      out.push(<tr key={`${groupPath}-esp`} aria-hidden="true"><td colSpan={colSpan} style={{ height: depth === 0 ? 16 : 5, padding: 0, border: "none", background: "transparent" }} /></tr>);
     }
     const isCollapsed = collapsed.has(groupPath);
     /* Con posResumen, el total va en su propia celda, en la columna de los
@@ -7851,7 +7856,8 @@ function buildGroupedTrs(node, path, collapsed, toggleGroup, colSpan, depth, ren
             paddingLeft: 14 + depth * 22,
             borderLeft: `${borderWidth}px solid ${levelColor}`,
             borderBottom: bordeH,
-            borderTop: depth === 0 ? bordeH : undefined,
+            ...ladoIzq,
+            ...(!(posResumen && resumen) ? ladoDer : {}),
           }}
         >
           <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
@@ -7896,7 +7902,8 @@ function buildGroupedTrs(node, path, collapsed, toggleGroup, colSpan, depth, ren
         </td>
         {enColumna && (
           <td style={{ ...tdStyle, background: bgShade, padding: rowPadding,
-                       borderBottom: bordeH, borderTop: depth === 0 ? bordeH : undefined,
+                       borderBottom: bordeH, borderTop: bordeH,
+                       ...(posResumen.despues > 0 ? {} : ladoDer),
                        fontSize: depth === 0 ? 14 : 12, fontWeight: depth === 0 ? 700 : 600, fontFamily: T.fontMono,
                        color: depth === 0 ? T.text : T.textDim }}>
             {contenidoResumen}
@@ -7904,7 +7911,7 @@ function buildGroupedTrs(node, path, collapsed, toggleGroup, colSpan, depth, ren
         )}
         {enColumna && posResumen.despues > 0 && (
           <td colSpan={posResumen.despues} style={{ ...tdStyle, background: bgShade, padding: rowPadding,
-                       borderBottom: bordeH, borderTop: depth === 0 ? bordeH : undefined }} />
+                       borderBottom: bordeH, borderTop: bordeH, ...ladoDer }} />
         )}
       </tr>
     );
@@ -7914,7 +7921,10 @@ function buildGroupedTrs(node, path, collapsed, toggleGroup, colSpan, depth, ren
   return out;
 }
 
-const tableStyle = { width: "100%", borderCollapse: "collapse", fontSize: 12.5 };
+/* v3.40.1: "separate" con espaciado 0 se ve igual que "collapse" con las líneas
+   que usamos (solo inferiores), pero permite redondear las esquinas de los
+   encabezados de grupo; con "collapse" el navegador ignora border-radius. */
+const tableStyle = { width: "100%", borderCollapse: "separate", borderSpacing: 0, fontSize: 12.5 };
 const thStyle = { textAlign: "left", padding: "8px 10px", color: T.textFaint, fontSize: 10.5, textTransform: "uppercase", letterSpacing: "0.05em", borderBottom: `1px solid ${T.border}`, overflowWrap: "break-word", wordBreak: "break-word" };
 const tdStyle = { padding: "9px 10px", borderBottom: `1px solid ${T.borderSoft}`, color: T.text, overflowWrap: "break-word", wordBreak: "break-word" };
 

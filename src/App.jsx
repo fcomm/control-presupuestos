@@ -480,8 +480,9 @@ const uid = () => {
 // MINOR = feature nueva, PATCH = fix/ajuste menor. Se muestra en el header de
 // la app y debe ir en el nombre del archivo que se comparte (App-v1.5.0.jsx).
 // ----------------------------------------------------------------------
-const APP_VERSION = "3.41.0";
+const APP_VERSION = "3.41.1";
 const CHANGELOG = [
+  { v: "3.41.1", desc: "Transacciones: la columna Partida se muestra como texto (concepto y folio de la partida, o Sin partida en ambar) en lugar de un selector en cada renglon. La partida se cambia al abrir la transaccion." },
   { v: "3.41.0", desc: "Pegar desde Excel: cada fila busca transacciones del mismo mes (del Dia de pago del bloque, misma compania y moneda) que parezcan ser la misma por proveedor, concepto e importe. La mejor coincidencia fuerte se propone sola en la nueva columna Ya existe en el mes y la fila ACTUALIZA la existente (importe, dia, factura, forma y metodo de pago) en vez de insertar otra; si la existente ya esta pagada, la fila se omite. Se puede elegir otra coincidencia o insertar como nueva." },
   { v: "3.40.1", desc: "Encabezados de grupo con esquinas redondeadas y borde completo, y un pequeno espacio antes de cada subgrupo para que se lean como bloques separados." },
   { v: "3.40.0", desc: "Tablas agrupadas: mas contraste entre grupos y registros. Los encabezados de grupo se tinen con el color de su nivel (antes un gris casi igual al de los registros), llevan la etiqueta del campo (Dia de pago, Zona...) y un borde de su color; los registros conservan el fondo neutro y su riel de color es mas grueso con margen antes del contenido." },
@@ -14253,27 +14254,18 @@ function TransaccionesTab({ unidad, unidades, partidas, partidasApi, transaccion
     },
     {
       key: "partida", label: "Partida",
-      render: (t) => (
-        <PartidaPickerButton
-          partidas={partidasUnidad.filter((p) => mismaMoneda(p.moneda, t.moneda))}
-          ocultasPorMoneda={partidasUnidad.filter((p) => !mismaMoneda(p.moneda, t.moneda)).length}
-          moneda={t.moneda}
-          origenTransaccion={t}
-          transacciones={transUnidad.filter((x) => !estaCancelada(x))}
-          partidasApi={partidasApi}
-          unidad={unidad}
-          proyectosOpciones={marcadoresProyecto}
-          value={t.partida_id || ""}
-          fechaTransaccion={t.transaccion_padre_id ? undefined : t.dia}
-          allowClear
-          onChange={(nuevoId) => {
-            const nuevaPartida = partidasUnidad.find((p) => p.id === nuevoId);
-            transaccionesApi
-              .update(t.id, { partida_id: nuevoId || null, unidad_detectada: nuevaPartida ? nuevaPartida.unidad : t.unidad_detectada })
-              .catch((err) => alert("No se pudo vincular: " + (err.message || err)));
-          }}
-        />
-      ),
+      /* v3.41.1: texto como las demás columnas (antes un selector en cada
+         renglón). La partida se cambia al abrir la transacción. */
+      render: (t) => {
+        const p = t.partida_id ? partidasUnidad.find((x) => x.id === t.partida_id) : null;
+        if (!p) return <span style={{ color: T.amber, fontSize: 11.5 }}>Sin partida</span>;
+        return (
+          <span title={`${p.folio || ""} · ${p.concepto} · ${p.mes} ${p.anio}`} style={{ lineHeight: 1.35 }}>
+            <span style={{ color: T.text }}>{p.concepto}</span>
+            <span style={{ display: "block", fontSize: 10.5, color: T.textFaint, fontFamily: T.fontMono }}>{p.folio || ""}</span>
+          </span>
+        );
+      },
     },
     { key: "proveedor", label: "Proveedor", render: renderProveedorConIndicador },
     {

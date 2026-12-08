@@ -480,8 +480,9 @@ const uid = () => {
 // MINOR = feature nueva, PATCH = fix/ajuste menor. Se muestra en el header de
 // la app y debe ir en el nombre del archivo que se comparte (App-v1.5.0.jsx).
 // ----------------------------------------------------------------------
-const APP_VERSION = "3.47.1";
+const APP_VERSION = "3.47.2";
 const CHANGELOG = [
+  { v: "3.47.2", desc: "Importar / Exportar: los grupos de la barra lateral funcionan como acordeon; al abrir uno se pliegan los demas." },
   { v: "3.47.1", desc: "Importar / Exportar: los grupos de la barra lateral (Importar, Exportar, Reportes, Archivo) se pliegan y despliegan con clic en su titulo." },
   { v: "3.47.0", desc: "Importar / Exportar reorganizado en grupos: Importar (Desde Google Sheets, Desde Excel, Desde Archivo, Pagos Desde PDF), Exportar (vacio por ahora), Reportes (Autorizacion Semanal, Pagos del Dia) y Archivo (SPP Generadas)." },
   { v: "3.46.0", desc: "Reporte de Pagos: se quitan los KPIs, el buscador y el selector de columnas de la tabla; solo queda el de Columnas del reporte." },
@@ -14526,10 +14527,12 @@ function TransaccionesTab({ unidad, unidades, partidas, partidasApi, transaccion
   // igual que cuando App se las pasaba ya filtradas.
   const transaccionesVigentesTx = useMemo(() => transacciones.filter((t) => !estaCancelada(t)), [transacciones]);
   const [seccionIo, setSeccionIo] = useSessionState("ss-trans-io-seccion", "reporte");
-  // v3.47.1: grupos de la barra lateral plegables (se recuerda cuáles).
-  const [gruposIoPlegados, setGruposIoPlegados] = useSessionState("ss-trans-io-grupos-plegados", []);
-  const alternarGrupoIo = (g) => setGruposIoPlegados((prev) =>
-    (prev || []).includes(g) ? prev.filter((x) => x !== g) : [...(prev || []), g]);
+  /* v3.47.2: grupos de la barra lateral en acordeón — solo uno abierto a la
+     vez; al abrir uno se pliegan los demás. Arranca abierto el de la sección
+     actual. "" = todos plegados. */
+  const [grupoIoAbierto, setGrupoIoAbierto] = useSessionState("ss-trans-io-grupo-abierto",
+    (SECCIONES_TX_IO.find((x) => x.id === seccionIo) || {}).grupo || "Importar");
+  const alternarGrupoIo = (g) => setGrupoIoAbierto((prev) => (prev === g ? "" : g));
   const [ioPlegado, setIoPlegado] = useSessionState("ss-trans-io-plegado", false);
 
   /* -------- Reporte semanal oficial a Dirección -------- */
@@ -16011,7 +16014,7 @@ function TransaccionesTab({ unidad, unidades, partidas, partidasApi, transaccion
               }}
             >{ioPlegado ? "»" : "«"}</button>
             {GRUPOS_TX_IO.map((grupo, gi) => {
-              const plegadoG = (gruposIoPlegados || []).includes(grupo);
+              const plegadoG = grupoIoAbierto !== grupo;
               const secs = SECCIONES_TX_IO.filter((x) => x.grupo === grupo && (!plegadoG || ioPlegado));
               return (
                 <React.Fragment key={grupo}>

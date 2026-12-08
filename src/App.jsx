@@ -480,8 +480,10 @@ const uid = () => {
 // MINOR = feature nueva, PATCH = fix/ajuste menor. Se muestra en el header de
 // la app y debe ir en el nombre del archivo que se comparte (App-v1.5.0.jsx).
 // ----------------------------------------------------------------------
-const APP_VERSION = "3.43.1";
+const APP_VERSION = "3.45.0";
 const CHANGELOG = [
+  { v: "3.45.0", desc: "Reporte de Pagos: queda solo el recuadro Enviar a Pagos, siempre visible y con el selector de dia; su boton se llama Reporte con Folio y se agrega Reporte sin Folio (el Excel que antes daba Exportar a Excel, que se quita) ." },
+  { v: "3.44.0", desc: "Importar / Exportar: Pegar desde Excel se llama ahora Desde Excel e incluye debajo la Carga masiva de transacciones reales; se quita la seccion Carga masiva del menu." },
   { v: "3.43.1", desc: "Exportar transacciones: fechas Desde/Hasta y botones Columnas/Generar Excel en una sola fila." },
   { v: "3.43.0", desc: "Exportar transacciones: la tarjeta Transacciones (Excel) va a todo lo ancho debajo de Pagos de Semana (oficial) y muestra una vista previa de las primeras filas del Excel." },
   { v: "3.42.0", desc: "Exportar transacciones: rango de fechas Desde/Hasta (día de pago) en el Excel de transacciones; la tarjeta semanal se llama ahora Pagos de Semana (oficial)." },
@@ -13613,9 +13615,8 @@ const SUBS_TRANSACCIONES = [
 const SECCIONES_TX_IO = [
   { id: "sheets",      label: "Importar de Google Sheets",     corto: "GS" },
   { id: "solicitudes", label: "Solicitudes de Pago generadas", corto: "SP" },
-  { id: "exportar",    label: "Exportar transacciones",        corto: "EX" },
-  { id: "masiva",      label: "Carga masiva",                  corto: "CM" },
-  { id: "pegar",       label: "Pegar desde Excel",             corto: "PE" },
+  { id: "exportar",    label: "Exportar transacciones",        corto: "XP" },
+  { id: "pegar",       label: "Desde Excel",                   corto: "EX" },
   { id: "comprobantes", label: "Comprobantes de pago",         corto: "CP" },
   { id: "reporte",     label: "Reporte de Pagos",              corto: "RP" },
 ];
@@ -14519,6 +14520,8 @@ function TransaccionesTab({ unidad, unidades, partidas, partidasApi, transaccion
   // igual que cuando App se las pasaba ya filtradas.
   const transaccionesVigentesTx = useMemo(() => transacciones.filter((t) => !estaCancelada(t)), [transacciones]);
   const [seccionIo, setSeccionIo] = useSessionState("ss-trans-io-seccion", "reporte");
+  // v3.44.0: "Carga masiva" vive ahora dentro de "Desde Excel".
+  useEffect(() => { if (seccionIo === "masiva") setSeccionIo("pegar"); }, [seccionIo]);
   const [ioPlegado, setIoPlegado] = useSessionState("ss-trans-io-plegado", false);
 
   /* -------- Reporte semanal oficial a Dirección -------- */
@@ -16170,13 +16173,13 @@ function TransaccionesTab({ unidad, unidades, partidas, partidasApi, transaccion
             <div style={{ display: seccionIo === "pegar" ? "block" : "none" }}>
               <PegarTransaccionesPanel unidad={unidad} partidas={partidas} proveedores={proveedoresApi.rows}
                 cuentas={cuentasApi.rows} transaccionesApi={transaccionesApi} transacciones={transUnidad} />
+              <div style={{ marginTop: 16 }}>
+                <ImportarTransaccionesPanel partidas={partidas} proveedores={proveedoresApi.rows} cuentas={cuentasApi.rows} transaccionesApi={transaccionesApi} />
+              </div>
             </div>
             <div style={{ display: seccionIo === "comprobantes" ? "block" : "none" }}>
               <ComprobantesPagoPanel unidad={unidad} transacciones={transUnidad} transaccionesApi={transaccionesApi}
                 cuentas={cuentasApi.rows} proveedores={proveedoresApi.rows} />
-            </div>
-            <div style={{ display: seccionIo === "masiva" ? "block" : "none" }}>
-              <ImportarTransaccionesPanel partidas={partidas} proveedores={proveedoresApi.rows} cuentas={cuentasApi.rows} transaccionesApi={transaccionesApi} />
             </div>
             <div style={{ display: seccionIo === "reporte" ? "block" : "none" }}>
               <ReportePagosTab listasSat={listasSat} gruposZona={gruposZona} unidad={unidad} partidas={partidas}
@@ -17772,7 +17775,7 @@ function ReportePagosTab({ unidad, partidas, transacciones, transaccionesApi, pr
           padding: "11px 14px", fontSize: 12.5, color: T.textDim, lineHeight: 1.55,
         }}>
           <b>{filasOrdenadas.filter((f) => f._borrador).length} transacción(es) del filtro siguen en borrador</b>
-          {" "}— están marcadas en la tabla. Al <b>Enviar a Pagos</b> se registran solas, con su folio y su REG.
+          {" "}— están marcadas en la tabla. Al generar el <b>Reporte con Folio</b> se registran solas, con su folio y su REG.
         </div>
       )}
       <div style={{ display: "flex", gap: 16, flexWrap: "wrap" }}>
@@ -17811,9 +17814,6 @@ function ReportePagosTab({ unidad, partidas, transacciones, transaccionesApi, pr
               onToggle={colVisibility.toggle}
               onShowAll={colVisibility.showAll}
             />
-            <Button variant={panelExportRP ? "primary" : "ghost"} onClick={() => setPanelExportRP(!panelExportRP)}>
-              Exportar y reportes {panelExportRP ? "▲" : "▼"}
-            </Button>
           </div>
         }
       >
@@ -17826,101 +17826,73 @@ function ReportePagosTab({ unidad, partidas, transacciones, transaccionesApi, pr
               style={{ width: 280 }}
             />
           </Field>
-          <Field label="Fecha de pago">
-            <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
-              <Button variant="ghost" title="Día anterior" aria-label="Día anterior" style={{ padding: "7px 10px" }}
-                onClick={() => setFechaPago(moverDiaISO(fechaPago, -1))}>‹</Button>
-              <TextInput type="date" value={fechaPago} onChange={(e) => { if (e.target.value) setFechaPago(e.target.value); }}
-                style={{ width: 150 }} />
-              <Button variant="ghost" title="Día siguiente" aria-label="Día siguiente" style={{ padding: "7px 10px" }}
-                onClick={() => setFechaPago(moverDiaISO(fechaPago, 1))}>›</Button>
-              {fechaPago !== hoyLocalISO() && <Button variant="ghost" onClick={() => setFechaPago(hoyLocalISO())}>Hoy</Button>}
-            </div>
-          </Field>
-          {enviosFecha.length > 0 && (
-            <span style={{ fontSize: 11.5, color: T.textDim, alignSelf: "center" }}>
-              Esta fecha ya se envió: R{enviosFecha[0].revision}{enviosFecha.length > 1 ? ` (${enviosFecha.length} envíos)` : ""}
-            </span>
-          )}
         </div>
 
-        {panelExportRP && (
-          <div style={{ background: T.panelAlt, border: `1px solid ${T.borderSoft}`, borderRadius: 8,
-                        padding: 14, marginBottom: 16 }}>
-            <div style={{ fontSize: 11.5, color: T.textFaint, marginBottom: 12 }}>
-              Las salidas son del {fmtFecha(fechaPago)} y respetan la búsqueda — {filasOrdenadas.length} transacción(es).
-            </div>
-            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(280px, 1fr))", gap: 12 }}>
-
-              <div style={{ background: T.panel, border: `1px solid ${T.borderSoft}`, borderRadius: 8, padding: 13,
-                            display: "flex", flexDirection: "column" }}>
-                <div style={{ fontSize: 12.5, fontWeight: 700 }}>Enviar a Pagos</div>
-                <div style={{ fontSize: 11, color: T.textDim, marginTop: 3, minHeight: 46 }}>
-                  Del {fmtFecha(fechaPago)}: registra los borradores, genera los REG que falten,
-                  marca como enviadas y descarga el Excel como Programacion Pagos-{unidad}-DDMMAA-R0.
-                  Reenviar la misma fecha da R1, R2…, con lo que cambió marcado.
-                </div>
-                {enviosFecha.length > 0 && (
-                  <Field label="Resaltar lo que cambió respecto a" style={{ marginBottom: 10 }}>
-                    <Select value={enviosFecha.some((e) => String(e.revision) === baseEnvio) || baseEnvio === "sin" ? baseEnvio : ""}
-                      onChange={(e) => setBaseEnvio(e.target.value)}>
-                      {conDetalle.has(String(enviosFecha[0].id)) && (
-                        <option value="">El último envío (R{enviosFecha[0].revision})</option>
-                      )}
-                      {enviosFecha.slice(conDetalle.has(String(enviosFecha[0].id)) ? 1 : 0).map((e) => (
-                        <option key={e.id} value={String(e.revision)} disabled={!conDetalle.has(String(e.id))}>
-                          R{e.revision} — {formatFechaHora(e.enviado_en)}{conDetalle.has(String(e.id)) ? "" : " · sin detalle guardado, no se puede comparar"}
-                        </option>
-                      ))}
-                      <option value="sin">Sin comparar</option>
-                    </Select>
-                  </Field>
-                )}
-                {enviosFecha.length > 0 && (baseSinDetalle || !enviosFecha.some((e) => conDetalle.has(String(e.id)))) && (
-                  <div style={{ fontSize: 11, color: T.amber, marginTop: -4, marginBottom: 10, lineHeight: 1.5 }}>
-                    Los envíos de esta fecha se hicieron antes de que la app guardara qué pagos llevaba cada uno,
-                    así que no hay contra qué comparar. Este envío sí se guarda: el próximo reenvío de esta fecha
-                    ya saldrá comparado.
-                  </div>
-                )}
-                <div style={{ marginBottom: 10 }}>
-                  {/* Sin PDF (v3.14.0), el envío lleva el Excel: sus columnas son
-                      las mismas que las de "Exportar a Excel". */}
-                  <ColumnVisibilityControl
-                    columns={COLUMNAS_EXCEL}
-                    hidden={excelVis.hidden} onToggle={excelVis.toggle} onShowAll={excelVis.showAll}
-                    etiqueta="Columnas"
-                  />
-                </div>
-                <div style={{ flex: 1 }} />
-                <div style={{ display: "flex", gap: 6 }}>
-                  {revPartidasPag.dialogo}
-                  <Button onClick={() => enviarAPagos()} disabled={generandoReporte} style={{ flex: 1 }}>
-                    {generandoReporte ? "Enviando…" : "Enviar a Pagos"}
-                  </Button>
-                </div>
-              </div>
-
-              <div style={{ background: T.panel, border: `1px solid ${T.borderSoft}`, borderRadius: 8, padding: 13,
-                            display: "flex", flexDirection: "column" }}>
-                <div style={{ fontSize: 12.5, fontWeight: 700 }}>Exportar a Excel</div>
-                <div style={{ fontSize: 11, color: T.textDim, marginTop: 3, minHeight: 46 }}>
-                  Las mismas transacciones en hoja de cálculo, con subtotal por zona y moneda.
-                  No marca nada como enviado.
-                </div>
-                <div style={{ marginBottom: 10 }}>
-                  <ColumnVisibilityControl
-                    columns={COLUMNAS_EXCEL}
-                    hidden={excelVis.hidden} onToggle={excelVis.toggle} onShowAll={excelVis.showAll}
-                    etiqueta="Columnas"
-                  />
-                </div>
-                <div style={{ flex: 1 }} />
-                <Button onClick={exportarExcel} style={{ width: "100%" }}>Generar Excel</Button>
-              </div>
-            </div>
+        {/* v3.45.0: el recuadro de Enviar a Pagos queda siempre visible y es la
+            única salida: "Reporte con Folio" es el envío oficial (registra,
+            genera REG, marca enviado y versiona R0, R1…); "Reporte sin Folio"
+            es el Excel suelto que antes era "Exportar a Excel" (no marca nada). */}
+        <div style={{ background: T.panelAlt, border: `1px solid ${T.borderSoft}`, borderRadius: 8,
+                      padding: 14, marginBottom: 16 }}>
+          <div style={{ fontSize: 12.5, fontWeight: 700 }}>Enviar a Pagos</div>
+          <div style={{ fontSize: 11, color: T.textDim, marginTop: 3, marginBottom: 12, lineHeight: 1.5 }}>
+            <b>Reporte con Folio</b>: registra los borradores del {fmtFecha(fechaPago)}, genera los REG que falten,
+            marca como enviadas y descarga Programacion Pagos-{unidad}-DDMMAA-R0 (reenviar la misma fecha da R1, R2…, con lo que cambió marcado).
+            {" "}<b>Reporte sin Folio</b>: el mismo Excel, sin registrar ni marcar nada.
+            Ambos respetan la búsqueda — {filasOrdenadas.length} transacción(es).
           </div>
-        )}
+          <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "flex-end" }}>
+            <Field label="Fecha de pago">
+              <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+                <Button variant="ghost" title="Día anterior" aria-label="Día anterior" style={{ padding: "7px 10px" }}
+                  onClick={() => setFechaPago(moverDiaISO(fechaPago, -1))}>‹</Button>
+                <TextInput type="date" value={fechaPago} onChange={(e) => { if (e.target.value) setFechaPago(e.target.value); }}
+                  style={{ width: 150 }} />
+                <Button variant="ghost" title="Día siguiente" aria-label="Día siguiente" style={{ padding: "7px 10px" }}
+                  onClick={() => setFechaPago(moverDiaISO(fechaPago, 1))}>›</Button>
+                {fechaPago !== hoyLocalISO() && <Button variant="ghost" onClick={() => setFechaPago(hoyLocalISO())}>Hoy</Button>}
+              </div>
+            </Field>
+            {enviosFecha.length > 0 && (
+              <span style={{ fontSize: 11.5, color: T.textDim, alignSelf: "center" }}>
+                Esta fecha ya se envió: R{enviosFecha[0].revision}{enviosFecha.length > 1 ? ` (${enviosFecha.length} envíos)` : ""}
+              </span>
+            )}
+            {enviosFecha.length > 0 && (
+              <Field label="Resaltar lo que cambió respecto a" style={{ minWidth: 260 }}>
+                <Select value={enviosFecha.some((e) => String(e.revision) === baseEnvio) || baseEnvio === "sin" ? baseEnvio : ""}
+                  onChange={(e) => setBaseEnvio(e.target.value)}>
+                  {conDetalle.has(String(enviosFecha[0].id)) && (
+                    <option value="">El último envío (R{enviosFecha[0].revision})</option>
+                  )}
+                  {enviosFecha.slice(conDetalle.has(String(enviosFecha[0].id)) ? 1 : 0).map((e) => (
+                    <option key={e.id} value={String(e.revision)} disabled={!conDetalle.has(String(e.id))}>
+                      R{e.revision} — {formatFechaHora(e.enviado_en)}{conDetalle.has(String(e.id)) ? "" : " · sin detalle guardado, no se puede comparar"}
+                    </option>
+                  ))}
+                  <option value="sin">Sin comparar</option>
+                </Select>
+              </Field>
+            )}
+            {enviosFecha.length > 0 && (baseSinDetalle || !enviosFecha.some((e) => conDetalle.has(String(e.id)))) && (
+              <div style={{ fontSize: 11, color: T.amber, width: "100%", order: 9, lineHeight: 1.5 }}>
+                Los envíos de esta fecha se hicieron antes de que la app guardara qué pagos llevaba cada uno,
+                así que no hay contra qué comparar. Este envío sí se guarda: el próximo reenvío de esta fecha
+                ya saldrá comparado.
+              </div>
+            )}
+            <ColumnVisibilityControl
+              columns={COLUMNAS_EXCEL}
+              hidden={excelVis.hidden} onToggle={excelVis.toggle} onShowAll={excelVis.showAll}
+              etiqueta="Columnas"
+            />
+            {revPartidasPag.dialogo}
+            <Button onClick={() => enviarAPagos()} disabled={generandoReporte} style={{ minWidth: 160 }}>
+              {generandoReporte ? "Generando…" : "Reporte con Folio"}
+            </Button>
+            <Button variant="ghost" onClick={exportarExcel} style={{ minWidth: 160 }}>Reporte sin Folio</Button>
+          </div>
+        </div>
 
         {nConFaltantes > 0 && (
           <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap", margin: "0 0 10px",

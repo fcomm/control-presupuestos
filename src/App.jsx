@@ -480,8 +480,10 @@ const uid = () => {
 // MINOR = feature nueva, PATCH = fix/ajuste menor. Se muestra en el header de
 // la app y debe ir en el nombre del archivo que se comparte (App-v1.5.0.jsx).
 // ----------------------------------------------------------------------
-const APP_VERSION = "3.41.1";
+const APP_VERSION = "3.43.0";
 const CHANGELOG = [
+  { v: "3.43.0", desc: "Exportar transacciones: la tarjeta Transacciones (Excel) va a todo lo ancho debajo de Pagos de Semana (oficial) y muestra una vista previa de las primeras filas del Excel." },
+  { v: "3.42.0", desc: "Exportar transacciones: rango de fechas Desde/Hasta (día de pago) en el Excel de transacciones; la tarjeta semanal se llama ahora Pagos de Semana (oficial)." },
   { v: "3.41.1", desc: "Transacciones: la columna Partida se muestra como texto (concepto y folio de la partida, o Sin partida en ambar) en lugar de un selector en cada renglon. La partida se cambia al abrir la transaccion." },
   { v: "3.41.0", desc: "Pegar desde Excel: cada fila busca transacciones del mismo mes (del Dia de pago del bloque, misma compania y moneda) que parezcan ser la misma por proveedor, concepto e importe. La mejor coincidencia fuerte se propone sola en la nueva columna Ya existe en el mes y la fila ACTUALIZA la existente (importe, dia, factura, forma y metodo de pago) en vez de insertar otra; si la existente ya esta pagada, la fila se omite. Se puede elegir otra coincidencia o insertar como nueva." },
   { v: "3.40.1", desc: "Encabezados de grupo con esquinas redondeadas y borde completo, y un pequeno espacio antes de cada subgrupo para que se lean como bloques separados." },
@@ -14604,22 +14606,62 @@ function TransaccionesTab({ unidad, unidades, partidas, partidasApi, transaccion
      app se caía con la pantalla en negro (v3.3.1). */
   enviarSemRef.current = enviarSemanalADireccion;
   const [generandoTx, setGenerandoTx] = useState(false);
+  /* v3.42.0: rango de fechas (Día de pago programado) propio del Excel de
+     transacciones, además de los filtros de la pestaña General. Vacío = sin límite. */
+  const [expDesde, setExpDesde] = useSessionState("ss-exp-tx-desde", "");
+  const [expHasta, setExpHasta] = useSessionState("ss-exp-tx-hasta", "");
+  const enRangoExp = (t) => (!expDesde || String(t.dia || "") >= expDesde) && (!expHasta || (t.dia && String(t.dia) <= expHasta));
+  const nExpRango = transEnriquecidas.filter(enRangoExp).length;
 
   const etiquetaCampoTx = (campo) =>
     (GROUP_OPCIONES_TRANS.find((o) => o.value === campo) || {}).label || campo;
 
+  /* v3.43.0: vista previa del Excel de transacciones. Recorre los datos igual
+     que exportarTransacciones (mismos grupos, columnas y rango) y se detiene
+     en las primeras filas; es solo lectura. */
+  const PREVIEW_EXP_MAX = 15;
+  const previewExp = (() => {
+    const items = []; let n = 0;
+    const hojasP = (nd) => nd.type === "rows" ? nd.rows : nd.entries.flatMap((e) => hojasP(e.child));
+    const tot = (lista) => {
+      const t = {};
+      lista.forEach((x) => { const m = (x.moneda || "MXP") === "USD" ? "USD" : "MXP"; t[m] = (t[m] || 0) + (Number(x.importe) || 0); });
+      return t;
+    };
+    if (groupKeys.length && grouped) {
+      (function recorrer(nodo, nivel) {
+        if (n >= PREVIEW_EXP_MAX) return;
+        if (nodo.type === "rows") {
+          nodo.rows.filter(enRangoExp).forEach((t) => { if (n < PREVIEW_EXP_MAX) { items.push({ t, nivel }); n++; } });
+          return;
+        }
+        nodo.entries.forEach((e) => {
+          if (n >= PREVIEW_EXP_MAX) return;
+          const lista = hojasP(e.child).filter(enRangoExp);
+          if (!lista.length) return;
+          items.push({ grupo: `${etiquetaCampoTx(nodo.key)}: ${e.value}   (${lista.length})   ${fmtTotalesPorMoneda(tot(lista))}`, nivel });
+          recorrer(e.child, nivel + 1);
+        });
+      })(grouped, 0);
+    } else {
+      transEnriquecidas.filter(enRangoExp).slice(0, PREVIEW_EXP_MAX).forEach((t) => items.push({ t, nivel: 0 }));
+    }
+    return items;
+  })();
+
   const exportarTransacciones = async () => {
     await esperarLibrerias();
-    if (!transEnriquecidas.length) { alert("No hay transacciones en el filtro actual."); return; }
+    const base = transEnriquecidas.filter(enRangoExp);
+    if (!base.length) { alert("No hay transacciones en el filtro actual y el rango de fechas elegido."); return; }
     const COLS = expVis.visibles;
     setGenerandoTx(true);
     try {
-      const dias = transEnriquecidas.map((t) => t.dia).filter(Boolean).sort();
+      const dias = base.map((t) => t.dia).filter(Boolean).sort();
       const periodo = !dias.length ? "Sin periodo"
         : (dias[0] === dias[dias.length - 1] ? dias[0] : `${dias[0]} a ${dias[dias.length - 1]}`);
 
       const totales = {};
-      transEnriquecidas.forEach((t) => {
+      base.forEach((t) => {
         const m = (t.moneda || "MXP") === "USD" ? "USD" : "MXP";
         totales[m] = (totales[m] || 0) + (Number(t.importe) || 0);
       });
@@ -14632,7 +14674,7 @@ function TransaccionesTab({ unidad, unidades, partidas, partidasApi, transaccion
       const tit = ws.addRow([`Transacciones — ${unidad} — ${periodo}`]);
       tit.font = { bold: true, size: 14, name: "Calibri" };
       ws.mergeCells(tit.number, 1, tit.number, Math.max(COLS.length, 2));
-      const sub = ws.addRow([`${transEnriquecidas.length} transacciones   ·   ${fmtTot(totales)}` +
+      const sub = ws.addRow([`${base.length} transacciones   ·   ${fmtTot(totales)}` +
         (groupKeys.length ? `   ·   agrupadas por ${groupBys.map((g) => etiquetaCampoTx(g.field)).join(" > ")}` : "")]);
       sub.font = { size: 10, color: { argb: "FF6B7785" }, name: "Calibri" };
       ws.mergeCells(sub.number, 1, sub.number, Math.max(COLS.length, 2));
@@ -14672,9 +14714,10 @@ function TransaccionesTab({ unidad, unidades, partidas, partidasApi, transaccion
 
       if (groupKeys.length && grouped) {
         (function recorrer(nodo, nivel) {
-          if (nodo.type === "rows") { nodo.rows.forEach((t) => filaDe(t, nivel)); return; }
+          if (nodo.type === "rows") { nodo.rows.filter(enRangoExp).forEach((t) => filaDe(t, nivel)); return; }
           nodo.entries.forEach((e) => {
-            const lista = hojas(e.child);
+            const lista = hojas(e.child).filter(enRangoExp);
+            if (!lista.length) return;
             const row = ws.addRow([`${etiquetaCampoTx(nodo.key)}: ${e.value}   (${lista.length})   ${fmtTot(totalDe(lista))}`]);
             ws.mergeCells(row.number, 1, row.number, Math.max(COLS.length, 2));
             row.getCell(1).font = { bold: true, color: { argb: nivel === 0 ? "FF232A31" : "FF4A5560" } };
@@ -14685,7 +14728,7 @@ function TransaccionesTab({ unidad, unidades, partidas, partidasApi, transaccion
           });
         })(grouped, 0);
       } else {
-        transEnriquecidas.forEach((t) => filaDe(t, 0));
+        base.forEach((t) => filaDe(t, 0));
       }
 
       ws.addRow([]);
@@ -16001,31 +16044,13 @@ function TransaccionesTab({ unidad, unidades, partidas, partidasApi, transaccion
               {groupKeys.length ? `, agrupadas por ${groupBys.map((g) => etiquetaCampoTx(g.field)).join(" > ")}` : ""}.
             </div>
 
-            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(290px, 1fr))", gap: 12 }}>
-            <div style={{ background: T.panel, border: `1px solid ${T.borderSoft}`, borderRadius: 8, padding: 13 }}>
-              <div style={{ fontSize: 12.5, fontWeight: 700 }}>Transacciones (Excel)</div>
-              <div style={{ fontSize: 11, color: T.textDim, marginTop: 3, marginBottom: 10 }}>
-                El gasto real con los datos de su partida —folio, rubro, proyecto— en columnas
-                propias. Respeta el agrupamiento de la vista, con subtotal por grupo y por moneda.
-              </div>
-              <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
-                <ColumnVisibilityControl
-                  columns={COLUMNAS_EXPORT_TX}
-                  hidden={expVis.hidden} onToggle={expVis.toggle} onShowAll={expVis.showAll}
-                  etiqueta="Columnas"
-                />
-                <Button onClick={exportarTransacciones} disabled={generandoTx} style={{ flex: 1, minWidth: 130 }}>
-                  {generandoTx ? "Generando…" : "Generar Excel"}
-                </Button>
-              </div>
-            </div>
-
+            <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
             {/* El reporte semanal oficial: toma toda la semana, sin filtros, y
                 fija la línea base. Va con borde distinto porque no es una
                 exportación más — es un acto que no se deshace fácilmente. */}
             <div style={{ background: T.panel, border: `2px solid ${T.accent}`, borderRadius: 8, padding: 13,
                           display: "flex", flexDirection: "column" }}>
-              <div style={{ fontSize: 12.5, fontWeight: 700 }}>Enviar a Dirección (oficial)</div>
+              <div style={{ fontSize: 12.5, fontWeight: 700 }}>Pagos de Semana (oficial)</div>
               <div style={{ fontSize: 11, color: T.textDim, marginTop: 3, marginBottom: 10 }}>
                 Excel de la semana completa, <b>sin filtros</b>, agrupado como la vista.
                 Congela lo enviado como línea base para detectar gasto imprevisto.
@@ -16054,6 +16079,90 @@ function TransaccionesTab({ unidad, unidades, partidas, partidasApi, transaccion
               <Button onClick={() => enviarSemanalADireccion()} disabled={oficialSem || !transDeLaSemana.length} style={{ width: "100%" }}>
                 {oficialSem ? "Enviando…" : `Enviar versión ${versionesSem.length + 1}`}
               </Button>
+            </div>
+
+            <div style={{ background: T.panel, border: `1px solid ${T.borderSoft}`, borderRadius: 8, padding: 13 }}>
+              <div style={{ fontSize: 12.5, fontWeight: 700 }}>Transacciones (Excel)</div>
+              <div style={{ fontSize: 11, color: T.textDim, marginTop: 3, marginBottom: 10 }}>
+                El gasto real con los datos de su partida —folio, rubro, proyecto— en columnas
+                propias. Respeta el agrupamiento de la vista, con subtotal por grupo y por moneda.
+              </div>
+              <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+                <div style={{ display: "flex", gap: 8, width: "100%", maxWidth: 560, alignItems: "flex-end" }}>
+                  <Field label="Desde (día de pago)" style={{ flex: 1 }}>
+                    <TextInput type="date" value={expDesde} onChange={(e) => setExpDesde(e.target.value)} />
+                  </Field>
+                  <Field label="Hasta" style={{ flex: 1 }}>
+                    <TextInput type="date" value={expHasta} onChange={(e) => setExpHasta(e.target.value)} />
+                  </Field>
+                  {(expDesde || expHasta) && (
+                    <Button variant="ghost" onClick={() => { setExpDesde(""); setExpHasta(""); }} title="Quitar el rango de fechas">✕</Button>
+                  )}
+                </div>
+                <div style={{ fontSize: 11, color: T.textFaint, width: "100%" }}>
+                  {expDesde || expHasta
+                    ? `${nExpRango} de ${transEnriquecidas.length} transacciones en el rango`
+                    : "Sin rango: toma todas las del filtro"}
+                </div>
+                <ColumnVisibilityControl
+                  columns={COLUMNAS_EXPORT_TX}
+                  hidden={expVis.hidden} onToggle={expVis.toggle} onShowAll={expVis.showAll}
+                  etiqueta="Columnas"
+                />
+                <Button onClick={exportarTransacciones} disabled={generandoTx} style={{ minWidth: 160 }}>
+                  {generandoTx ? "Generando…" : "Generar Excel"}
+                </Button>
+              </div>
+              {/* Vista previa (solo lectura) de las primeras filas del Excel */}
+              <div style={{ marginTop: 14 }}>
+                <div style={{ fontSize: 11.5, fontWeight: 600, color: T.textDim, marginBottom: 6 }}>
+                  Vista previa · primeras {Math.min(PREVIEW_EXP_MAX, nExpRango)} de {nExpRango} transacciones
+                </div>
+                {!previewExp.length ? (
+                  <div style={{ fontSize: 11.5, color: T.textFaint, padding: "10px 0" }}>No hay transacciones con el filtro y el rango actuales.</div>
+                ) : (
+                  <div style={{ overflowX: "auto", border: `1px solid ${T.borderSoft}`, borderRadius: 8, maxHeight: 420, overflowY: "auto" }}>
+                    <table style={{ borderCollapse: "collapse", fontSize: 11, width: "100%", minWidth: expVis.visibles.length * 90 }}>
+                      <thead>
+                        <tr>
+                          {expVis.visibles.map((c) => (
+                            <th key={c.key} style={{ position: "sticky", top: 0, background: "#3E5C76", color: "#fff", fontWeight: 600,
+                              padding: "6px 8px", textAlign: "center", whiteSpace: "nowrap" }}>{c.header}</th>
+                          ))}
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {previewExp.map((it, i) => it.grupo ? (
+                          <tr key={`g${i}`}>
+                            <td colSpan={expVis.visibles.length} style={{ padding: "5px 8px", paddingLeft: 8 + it.nivel * 14, fontWeight: 700,
+                              background: it.nivel === 0 ? T.panelAlt : T.panel, borderTop: `1px solid ${T.borderSoft}`,
+                              color: it.nivel === 0 ? T.text : T.textDim }}>{it.grupo}</td>
+                          </tr>
+                        ) : (
+                          <tr key={it.t.id || `r${i}`}>
+                            {expVis.visibles.map((c, ci) => {
+                              const v = c.get(it.t);
+                              return (
+                                <td key={c.key} style={{ padding: "4px 8px", borderTop: `1px solid ${T.borderSoft}`, verticalAlign: "top",
+                                  textAlign: c.money ? "right" : (c.izq ? "left" : "center"),
+                                  paddingLeft: c.izq && ci > 0 ? 8 + it.nivel * 10 : 8,
+                                  whiteSpace: c.izq ? "normal" : "nowrap", maxWidth: c.izq ? 260 : undefined }}>
+                                  {c.money ? `$${(Number(v) || 0).toLocaleString("es-MX", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : String(v ?? "")}
+                                </td>
+                              );
+                            })}
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+                {nExpRango > PREVIEW_EXP_MAX && (
+                  <div style={{ fontSize: 10.5, color: T.textFaint, marginTop: 4 }}>
+                    … y {nExpRango - PREVIEW_EXP_MAX} más en el Excel, con subtotales y totales por moneda al final.
+                  </div>
+                )}
+              </div>
             </div>
             </div>
           </div>

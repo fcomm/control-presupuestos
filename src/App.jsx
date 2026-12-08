@@ -480,8 +480,10 @@ const uid = () => {
 // MINOR = feature nueva, PATCH = fix/ajuste menor. Se muestra en el header de
 // la app y debe ir en el nombre del archivo que se comparte (App-v1.5.0.jsx).
 // ----------------------------------------------------------------------
-const APP_VERSION = "3.45.0";
+const APP_VERSION = "3.47.0";
 const CHANGELOG = [
+  { v: "3.47.0", desc: "Importar / Exportar reorganizado en grupos: Importar (Desde Google Sheets, Desde Excel, Desde Archivo, Pagos Desde PDF), Exportar (vacio por ahora), Reportes (Autorizacion Semanal, Pagos del Dia) y Archivo (SPP Generadas)." },
+  { v: "3.46.0", desc: "Reporte de Pagos: se quitan los KPIs, el buscador y el selector de columnas de la tabla; solo queda el de Columnas del reporte." },
   { v: "3.45.0", desc: "Reporte de Pagos: queda solo el recuadro Enviar a Pagos, siempre visible y con el selector de dia; su boton se llama Reporte con Folio y se agrega Reporte sin Folio (el Excel que antes daba Exportar a Excel, que se quita) ." },
   { v: "3.44.0", desc: "Importar / Exportar: Pegar desde Excel se llama ahora Desde Excel e incluye debajo la Carga masiva de transacciones reales; se quita la seccion Carga masiva del menu." },
   { v: "3.43.1", desc: "Exportar transacciones: fechas Desde/Hasta y botones Columnas/Generar Excel en una sola fila." },
@@ -12150,7 +12152,7 @@ function ComprobantesPagoPanel({ unidad, transacciones = [], transaccionesApi, c
   const filasOrden = [...filas].sort((a, b) => orden.indexOf(a.estado) - orden.indexOf(b.estado));
 
   return (
-    <Panel title="Comprobantes de pago"
+    <Panel title="Pagos Desde PDF"
       subtitle="Sube los PDF de BancaNet (Banamex). La app los lee aquí mismo, busca la transacción de cada pago y, si no hay duda, la marca como Pagada con la fecha del comprobante y le adjunta el comprobante. Lo que no sea seguro queda en Por revisar para que tú elijas.">
       <div style={{ display: "flex", gap: 12, alignItems: "flex-end", flexWrap: "wrap", marginBottom: 12 }}>
         <Field label="Compañía">
@@ -12830,7 +12832,7 @@ function ImportarTransaccionesPanel({ partidas, proveedores, cuentas = [], trans
 
   return (
     <Panel
-      title="Carga masiva de transacciones reales"
+      title="Desde Archivo"
       subtitle='Sube el registro de pagos (columnas Día, Solicitante, Área, Proveedor, Importe, A Partida) — se vincula por el folio de la partida'
       right={<Button variant="ghost" onClick={descargarPlantilla}>Descargar plantilla</Button>}
     >
@@ -13613,13 +13615,16 @@ const SUBS_TRANSACCIONES = [
 // `corto` es lo que se ve con la barra plegada (el nombre completo sale al
 // pasar el ratón).
 const SECCIONES_TX_IO = [
-  { id: "sheets",      label: "Importar de Google Sheets",     corto: "GS" },
-  { id: "solicitudes", label: "Solicitudes de Pago generadas", corto: "SP" },
-  { id: "exportar",    label: "Exportar transacciones",        corto: "XP" },
-  { id: "pegar",       label: "Desde Excel",                   corto: "EX" },
-  { id: "comprobantes", label: "Comprobantes de pago",         corto: "CP" },
-  { id: "reporte",     label: "Reporte de Pagos",              corto: "RP" },
+  // v3.47.0: agrupadas en Importar / Exportar / Reportes / Archivo.
+  { id: "sheets",       grupo: "Importar", label: "Desde Google Sheets", corto: "GS" },
+  { id: "pegar",        grupo: "Importar", label: "Desde Excel",         corto: "EX" },
+  { id: "masiva",       grupo: "Importar", label: "Desde Archivo",       corto: "AR" },
+  { id: "comprobantes", grupo: "Importar", label: "Pagos Desde PDF",     corto: "PDF" },
+  { id: "exportar",     grupo: "Reportes", label: "Autorización Semanal", corto: "AS" },
+  { id: "reporte",      grupo: "Reportes", label: "Pagos del Día",       corto: "PD" },
+  { id: "solicitudes",  grupo: "Archivo",  label: "SPP Generadas",       corto: "SPP" },
 ];
+const GRUPOS_TX_IO = ["Importar", "Exportar", "Reportes", "Archivo"];
 
 /* v3.19.0 — Compras PPD a partir de transacciones que ya existen.
    modo "agrupar": crea la compra PPD (padre) y liga las seleccionadas como sus
@@ -14520,8 +14525,6 @@ function TransaccionesTab({ unidad, unidades, partidas, partidasApi, transaccion
   // igual que cuando App se las pasaba ya filtradas.
   const transaccionesVigentesTx = useMemo(() => transacciones.filter((t) => !estaCancelada(t)), [transacciones]);
   const [seccionIo, setSeccionIo] = useSessionState("ss-trans-io-seccion", "reporte");
-  // v3.44.0: "Carga masiva" vive ahora dentro de "Desde Excel".
-  useEffect(() => { if (seccionIo === "masiva") setSeccionIo("pegar"); }, [seccionIo]);
   const [ioPlegado, setIoPlegado] = useSessionState("ss-trans-io-plegado", false);
 
   /* -------- Reporte semanal oficial a Dirección -------- */
@@ -16002,7 +16005,20 @@ function TransaccionesTab({ unidad, unidades, partidas, partidasApi, transaccion
                 color: T.textFaint, cursor: "pointer", fontSize: 14, padding: "4px 8px", fontFamily: T.fontUI,
               }}
             >{ioPlegado ? "»" : "«"}</button>
-            {SECCIONES_TX_IO.map((sec) => {
+            {GRUPOS_TX_IO.map((grupo, gi) => {
+              const secs = SECCIONES_TX_IO.filter((x) => x.grupo === grupo);
+              return (
+                <React.Fragment key={grupo}>
+                  {ioPlegado
+                    ? (gi > 0 && <div style={{ height: 1, background: T.borderSoft, margin: "4px 6px" }} />)
+                    : (
+                      <div style={{ fontSize: 10, fontWeight: 700, letterSpacing: "0.08em", textTransform: "uppercase",
+                        color: T.textFaint, padding: gi === 0 ? "2px 10px 4px" : "10px 10px 4px" }}>{grupo}</div>
+                    )}
+                  {!secs.length && !ioPlegado && (
+                    <div style={{ fontSize: 11.5, color: T.textFaint, fontStyle: "italic", padding: "2px 10px 4px" }}>Vacío por ahora</div>
+                  )}
+                  {secs.map((sec) => {
               const activa = seccionIo === sec.id;
               return (
                 <button
@@ -16019,6 +16035,9 @@ function TransaccionesTab({ unidad, unidades, partidas, partidasApi, transaccion
                 >{ioPlegado ? sec.corto : sec.label}</button>
               );
             })}
+                </React.Fragment>
+              );
+            })}
           </nav>
 
           <div style={{ flex: "1 1 520px", minWidth: 0, display: "flex", flexDirection: "column", gap: 16 }}>
@@ -16026,18 +16045,18 @@ function TransaccionesTab({ unidad, unidades, partidas, partidasApi, transaccion
                 se pierde la conexión con Google ni lo que se estaba capturando
                 al ir de una a otra. */}
             <div style={{ display: seccionIo === "sheets" ? "block" : "none" }}>
-              <Panel title="Importar de Google Sheets" subtitle="Trae las solicitudes de pago capturadas en las hojas de Google configuradas para esta compañía.">
+              <Panel title="Desde Google Sheets" subtitle="Trae las solicitudes de pago capturadas en las hojas de Google configuradas para esta compañía.">
                 <ImportadorSheetsPanel fijo unidad={unidad} proveedoresApi={proveedoresApi} cuentasApi={cuentasApi} />
               </Panel>
             </div>
             <div style={{ display: seccionIo === "solicitudes" ? "block" : "none" }}>
-              <Panel title="Solicitudes de Pago generadas" subtitle="Las Solicitudes de Pago que ya se generaron en esta compañía.">
+              <Panel title="SPP Generadas" subtitle="Las Solicitudes de Pago que ya se generaron en esta compañía.">
                 <SolicitudesPagoListaPanel fijo unidad={unidad} session={session} />
               </Panel>
             </div>
             <div style={{ display: seccionIo === "exportar" ? "block" : "none" }}>
         <Panel
-          title="Exportar transacciones"
+          title="Autorización Semanal"
           subtitle={`La salida respeta los filtros de la pestaña General: ${transFiltradas.length} de ${transUnidad.length} transacciones.`}
         >
           <div style={{ background: T.panelAlt, border: `1px solid ${T.borderSoft}`, borderRadius: 8,
@@ -16173,9 +16192,9 @@ function TransaccionesTab({ unidad, unidades, partidas, partidasApi, transaccion
             <div style={{ display: seccionIo === "pegar" ? "block" : "none" }}>
               <PegarTransaccionesPanel unidad={unidad} partidas={partidas} proveedores={proveedoresApi.rows}
                 cuentas={cuentasApi.rows} transaccionesApi={transaccionesApi} transacciones={transUnidad} />
-              <div style={{ marginTop: 16 }}>
-                <ImportarTransaccionesPanel partidas={partidas} proveedores={proveedoresApi.rows} cuentas={cuentasApi.rows} transaccionesApi={transaccionesApi} />
-              </div>
+            </div>
+            <div style={{ display: seccionIo === "masiva" ? "block" : "none" }}>
+              <ImportarTransaccionesPanel partidas={partidas} proveedores={proveedoresApi.rows} cuentas={cuentasApi.rows} transaccionesApi={transaccionesApi} />
             </div>
             <div style={{ display: seccionIo === "comprobantes" ? "block" : "none" }}>
               <ComprobantesPagoPanel unidad={unidad} transacciones={transUnidad} transaccionesApi={transaccionesApi}
@@ -17289,7 +17308,10 @@ function ReportePagosTab({ unidad, partidas, transacciones, transaccionesApi, pr
   const CELDAS_FALTANTE_RP = { folio_factura: ["folio_factura"], folio_compra_sae: ["folio_compra_sae"], banco: ["banco"], cuenta: ["clabe", "numero_cuenta"] };
   const [soloFaltantes, setSoloFaltantes] = useState(false);
 
+  /* v3.46.0: sin buscador en pantalla; se deja vacío para que un texto
+     guardado de antes no filtre el reporte sin que se vea. */
   const [buscar, setBuscar] = useSessionState("ss-reporte-buscar", "");
+  useEffect(() => { if (buscar) setBuscar(""); }, [buscar]);
   /* Un solo día (v3.7.0): los pagos se manejan por día, y Enviar a Pagos es
      de UNA fecha. Antes había Desde / Hasta y había que poner la misma fecha
      en los dos. */
@@ -17373,7 +17395,10 @@ function ReportePagosTab({ unidad, partidas, transacciones, transaccionesApi, pr
     totGeneralRP[m] = (totGeneralRP[m] || 0) + (Number(f.importe) || 0);
   });
 
-  const colVisibility = useColumnVisibility("colv-reporte", COLUMNAS_REPORTE);
+  /* v3.46.0: sin selector de columnas para la tabla (solo queda el del
+     reporte); la tabla muestra todas para que nada quede oculto sin control. */
+  const colVisibilityGuardada = useColumnVisibility("colv-reporte", COLUMNAS_REPORTE);
+  const colVisibility = { ...colVisibilityGuardada, visible: COLUMNAS_REPORTE };
   const excelVis = useVisibilidadColumnas("colv-reporte-excel", COLUMNAS_EXCEL);
   const columnasExcel = excelVis.visibles;
   const colWidths = useColumnWidths("colw-reporte");
@@ -17778,12 +17803,6 @@ function ReportePagosTab({ unidad, partidas, transacciones, transaccionesApi, pr
           {" "}— están marcadas en la tabla. Al generar el <b>Reporte con Folio</b> se registran solas, con su folio y su REG.
         </div>
       )}
-      <div style={{ display: "flex", gap: 16, flexWrap: "wrap" }}>
-        <KpiCard label="Transacciones" value={String(filasOrdenadas.length)} />
-        <KpiCard label="Total MXP (filtrado)" value={money(totalMXN, "MXP")} />
-        <KpiCard label="Total USD (filtrado)" value={money(totalUSD, "USD")} />
-      </div>
-
       <AvisosFlotantes
         avisos={[
           {
@@ -17802,31 +17821,9 @@ function ReportePagosTab({ unidad, partidas, transacciones, transaccionesApi, pr
       />
 
       <Panel
-        title={`Reporte de pagos — ${unidad}`}
+        title={`Pagos del Día — ${unidad}`}
         subtitle={`${filasOrdenadas.length} de ${filas.length} transacciones`}
-        right={
-          /* Tres botones decían "Columnas" y no había forma de saber cuál
-             gobernaba qué. Cada selector se va junto a la salida que controla. */
-          <div style={{ display: "flex", gap: 8 }}>
-            <ColumnVisibilityControl
-              columns={COLUMNAS_REPORTE}
-              hidden={colVisibility.hidden}
-              onToggle={colVisibility.toggle}
-              onShowAll={colVisibility.showAll}
-            />
-          </div>
-        }
       >
-        <div style={{ marginBottom: 14, display: "flex", gap: 10, flexWrap: "wrap", alignItems: "flex-end" }}>
-          <Field label="Buscar">
-            <TextInput
-              value={buscar}
-              onChange={(e) => setBuscar(e.target.value)}
-              placeholder="Solicitante, proveedor, concepto, folio…"
-              style={{ width: 280 }}
-            />
-          </Field>
-        </div>
 
         {/* v3.45.0: el recuadro de Enviar a Pagos queda siempre visible y es la
             única salida: "Reporte con Folio" es el envío oficial (registra,
@@ -17839,7 +17836,7 @@ function ReportePagosTab({ unidad, partidas, transacciones, transaccionesApi, pr
             <b>Reporte con Folio</b>: registra los borradores del {fmtFecha(fechaPago)}, genera los REG que falten,
             marca como enviadas y descarga Programacion Pagos-{unidad}-DDMMAA-R0 (reenviar la misma fecha da R1, R2…, con lo que cambió marcado).
             {" "}<b>Reporte sin Folio</b>: el mismo Excel, sin registrar ni marcar nada.
-            Ambos respetan la búsqueda — {filasOrdenadas.length} transacción(es).
+            {filasOrdenadas.length} transacción(es).
           </div>
           <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "flex-end" }}>
             <Field label="Fecha de pago">

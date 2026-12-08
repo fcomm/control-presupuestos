@@ -480,8 +480,9 @@ const uid = () => {
 // MINOR = feature nueva, PATCH = fix/ajuste menor. Se muestra en el header de
 // la app y debe ir en el nombre del archivo que se comparte (App-v1.5.0.jsx).
 // ----------------------------------------------------------------------
-const APP_VERSION = "3.47.2";
+const APP_VERSION = "3.48.0";
 const CHANGELOG = [
+  { v: "3.48.0", desc: "Archivo > Envios y Revisiones: listado de las Autorizaciones semanales y de las Programaciones de pago enviadas, con el numero de revisiones de cada una; al desplegar se ven todas sus revisiones con fecha, transacciones e importe." },
   { v: "3.47.2", desc: "Importar / Exportar: los grupos de la barra lateral funcionan como acordeon; al abrir uno se pliegan los demas." },
   { v: "3.47.1", desc: "Importar / Exportar: los grupos de la barra lateral (Importar, Exportar, Reportes, Archivo) se pliegan y despliegan con clic en su titulo." },
   { v: "3.47.0", desc: "Importar / Exportar reorganizado en grupos: Importar (Desde Google Sheets, Desde Excel, Desde Archivo, Pagos Desde PDF), Exportar (vacio por ahora), Reportes (Autorizacion Semanal, Pagos del Dia) y Archivo (SPP Generadas)." },
@@ -13625,7 +13626,139 @@ const SECCIONES_TX_IO = [
   { id: "exportar",     grupo: "Reportes", label: "Autorización Semanal", corto: "AS" },
   { id: "reporte",      grupo: "Reportes", label: "Pagos del Día",       corto: "PD" },
   { id: "solicitudes",  grupo: "Archivo",  label: "SPP Generadas",       corto: "SPP" },
+  { id: "envios",       grupo: "Archivo",  label: "Envíos y Revisiones", corto: "ENV" },
 ];
+
+/* v3.48.0 — Archivo › Envíos y Revisiones: listado (solo lectura) de lo que
+   ya salió de la compañía. Autorizaciones semanales = reportes_oficiales de
+   tipo "transacciones" (una fila por semana, con sus versiones v1, v2…);
+   Programaciones de pago = envios_pagos (una fila por día, con R0, R1…).
+   ▶ despliega las revisiones de cada una. */
+function EnviosRevisionesPanel({ unidad }) {
+  const [vista, setVista] = useSessionState("ss-envios-vista", "semanal");
+  const [semanales, setSemanales] = useState([]);
+  const [diarios, setDiarios] = useState([]);
+  const [cargando, setCargando] = useState(true);
+  const [error, setError] = useState("");
+  const [recarga, setRecarga] = useState(0);
+  const [abiertos, setAbiertos] = useState(() => new Set());
+  useEffect(() => {
+    let vivo = true;
+    (async () => {
+      setCargando(true); setError("");
+      const [a, b] = await Promise.all([
+        supabase.from("reportes_oficiales").select("id, periodo, periodo_ini, periodo_fin, version, enviado_en, n_registros, importe_mxp, importe_usd, notas")
+          .eq("compania", unidad).eq("tipo", "transacciones").order("periodo_ini", { ascending: false }),
+        supabase.from("envios_pagos").select("id, fecha_pago, revision, enviado_en, num_transacciones, importe_total, notas")
+          .eq("unidad", unidad).order("fecha_pago", { ascending: false }),
+      ]);
+      if (!vivo) return;
+      if (a.error || b.error) setError((a.error || b.error).message);
+      setSemanales(a.data || []); setDiarios(b.data || []);
+      setCargando(false);
+    })();
+    return () => { vivo = false; };
+  }, [unidad, recarga]);
+
+  const agrupar = (lista, clave, num) => {
+    const m = new Map();
+    lista.forEach((r) => { const k = r[clave] || "—"; if (!m.has(k)) m.set(k, []); m.get(k).push(r); });
+    return [...m.entries()].map(([k, revs]) => {
+      revs.sort((x, y) => (y[num] || 0) - (x[num] || 0));
+      return { k, revs, ult: revs[0] };
+    });
+  };
+  const gruposSem = agrupar(semanales, "periodo", "version")
+    .sort((x, y) => String(y.ult.periodo_ini || "").localeCompare(String(x.ult.periodo_ini || "")));
+  const gruposDia = agrupar(diarios, "fecha_pago", "revision")
+    .sort((x, y) => String(y.k).localeCompare(String(x.k)));
+  const alternar = (id) => setAbiertos((prev) => { const n = new Set(prev); n.has(id) ? n.delete(id) : n.add(id); return n; });
+
+  const semanal = vista === "semanal";
+  const grupos = semanal ? gruposSem : gruposDia;
+  const totalRevs = semanal ? semanales.length : diarios.length;
+  const th = { ...thStyle, whiteSpace: "nowrap" };
+  const td = { ...tdStyle, fontSize: 12 };
+  const tdN = { ...td, textAlign: "right", whiteSpace: "nowrap" };
+  const etiquetaRev = (r) => semanal ? `v${r.version}` : `R${r.revision}`;
+  const importeDe = (r) => semanal
+    ? [Number(r.importe_mxp) ? money(r.importe_mxp, "MXP") : "", Number(r.importe_usd) ? money(r.importe_usd, "USD") : ""].filter(Boolean).join(" · ") || money(0, "MXP")
+    : money(r.importe_total || 0, "MXP");
+  const nDe = (r) => semanal ? r.n_registros : r.num_transacciones;
+  const tituloDe = (g) => semanal
+    ? (g.ult.periodo_ini ? `Semana del ${fmtFecha(g.ult.periodo_ini)} al ${fmtFecha(g.ult.periodo_fin)}` : g.k)
+    : fmtFecha(g.k);
+
+  return (
+    <Panel title="Envíos y Revisiones"
+      subtitle="Lo que ya se envió desde esta compañía, con todas sus revisiones. Solo consulta: para reenviar se usa Autorización Semanal o Pagos del Día."
+      right={<Button variant="ghost" onClick={() => setRecarga((n) => n + 1)} disabled={cargando}>{cargando ? "Cargando…" : "Actualizar"}</Button>}>
+      <div style={{ display: "flex", gap: 6, marginBottom: 12, flexWrap: "wrap", alignItems: "center" }}>
+        <Button variant={semanal ? "primary" : "ghost"} onClick={() => setVista("semanal")}>
+          Autorizaciones semanales ({gruposSem.length})
+        </Button>
+        <Button variant={!semanal ? "primary" : "ghost"} onClick={() => setVista("diario")}>
+          Programaciones de pago ({gruposDia.length})
+        </Button>
+        <span style={{ fontSize: 11.5, color: T.textFaint, marginLeft: 6 }}>
+          {grupos.length} {semanal ? "semana(s)" : "día(s)"} · {totalRevs} envío(s) contando revisiones
+        </span>
+      </div>
+      {error && <div style={{ color: T.red, fontSize: 12, marginBottom: 10 }}>No se pudo leer: {error}</div>}
+      {!cargando && !grupos.length ? (
+        <div style={{ fontSize: 12, color: T.textFaint, padding: "14px 0" }}>
+          {semanal ? "Aún no se ha enviado ninguna Autorización Semanal." : "Aún no se ha enviado ninguna Programación de pagos."}
+        </div>
+      ) : (
+        <div style={{ overflowX: "auto" }}>
+          <table style={tableStyle}>
+            <thead>
+              <tr>
+                <th style={{ ...th, width: 28 }} />
+                <th style={th}>{semanal ? "Semana" : "Día de pago"}</th>
+                <th style={{ ...th, textAlign: "center" }}>Revisiones</th>
+                <th style={th}>Última</th>
+                <th style={th}>Enviada</th>
+                <th style={{ ...th, textAlign: "right" }}>Transacciones</th>
+                <th style={{ ...th, textAlign: "right" }}>Importe</th>
+              </tr>
+            </thead>
+            <tbody>
+              {grupos.map((g) => {
+                const id = `${vista}|${g.k}`;
+                const abierto = abiertos.has(id);
+                return (
+                  <React.Fragment key={id}>
+                    <tr style={{ cursor: "pointer", background: abierto ? T.panelAlt : "transparent" }} onClick={() => alternar(id)}>
+                      <td style={{ ...td, color: T.textFaint, textAlign: "center" }}>{abierto ? "▼" : "▶"}</td>
+                      <td style={{ ...td, fontWeight: 600 }}>{tituloDe(g)}</td>
+                      <td style={{ ...td, textAlign: "center" }}>{g.revs.length}</td>
+                      <td style={td}>{etiquetaRev(g.ult)}</td>
+                      <td style={{ ...td, whiteSpace: "nowrap" }}>{g.ult.enviado_en ? formatFechaHora(g.ult.enviado_en) : "—"}</td>
+                      <td style={tdN}>{nDe(g.ult) ?? "—"}</td>
+                      <td style={tdN}>{importeDe(g.ult)}</td>
+                    </tr>
+                    {abierto && g.revs.map((r) => (
+                      <tr key={r.id} style={{ background: T.panelAlt }}>
+                        <td style={td} />
+                        <td style={{ ...td, paddingLeft: 24, color: T.textDim }}>{r.notas || ""}</td>
+                        <td style={{ ...td, textAlign: "center", color: T.textDim }}>{etiquetaRev(r)}</td>
+                        <td style={td} />
+                        <td style={{ ...td, whiteSpace: "nowrap", color: T.textDim }}>{r.enviado_en ? formatFechaHora(r.enviado_en) : "—"}</td>
+                        <td style={{ ...tdN, color: T.textDim }}>{nDe(r) ?? "—"}</td>
+                        <td style={{ ...tdN, color: T.textDim }}>{importeDe(r)}</td>
+                      </tr>
+                    ))}
+                  </React.Fragment>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </Panel>
+  );
+}
 const GRUPOS_TX_IO = ["Importar", "Exportar", "Reportes", "Archivo"];
 
 /* v3.19.0 — Compras PPD a partir de transacciones que ya existen.
@@ -16208,6 +16341,9 @@ function TransaccionesTab({ unidad, unidades, partidas, partidasApi, transaccion
             <div style={{ display: seccionIo === "pegar" ? "block" : "none" }}>
               <PegarTransaccionesPanel unidad={unidad} partidas={partidas} proveedores={proveedoresApi.rows}
                 cuentas={cuentasApi.rows} transaccionesApi={transaccionesApi} transacciones={transUnidad} />
+            </div>
+            <div style={{ display: seccionIo === "envios" ? "block" : "none" }}>
+              {seccionIo === "envios" && <EnviosRevisionesPanel unidad={unidad} />}
             </div>
             <div style={{ display: seccionIo === "masiva" ? "block" : "none" }}>
               <ImportarTransaccionesPanel partidas={partidas} proveedores={proveedoresApi.rows} cuentas={cuentasApi.rows} transaccionesApi={transaccionesApi} />

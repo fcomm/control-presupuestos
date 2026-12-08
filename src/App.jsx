@@ -480,8 +480,9 @@ const uid = () => {
 // MINOR = feature nueva, PATCH = fix/ajuste menor. Se muestra en el header de
 // la app y debe ir en el nombre del archivo que se comparte (App-v1.5.0.jsx).
 // ----------------------------------------------------------------------
-const APP_VERSION = "3.47.0";
+const APP_VERSION = "3.47.1";
 const CHANGELOG = [
+  { v: "3.47.1", desc: "Importar / Exportar: los grupos de la barra lateral (Importar, Exportar, Reportes, Archivo) se pliegan y despliegan con clic en su titulo." },
   { v: "3.47.0", desc: "Importar / Exportar reorganizado en grupos: Importar (Desde Google Sheets, Desde Excel, Desde Archivo, Pagos Desde PDF), Exportar (vacio por ahora), Reportes (Autorizacion Semanal, Pagos del Dia) y Archivo (SPP Generadas)." },
   { v: "3.46.0", desc: "Reporte de Pagos: se quitan los KPIs, el buscador y el selector de columnas de la tabla; solo queda el de Columnas del reporte." },
   { v: "3.45.0", desc: "Reporte de Pagos: queda solo el recuadro Enviar a Pagos, siempre visible y con el selector de dia; su boton se llama Reporte con Folio y se agrega Reporte sin Folio (el Excel que antes daba Exportar a Excel, que se quita) ." },
@@ -14525,6 +14526,10 @@ function TransaccionesTab({ unidad, unidades, partidas, partidasApi, transaccion
   // igual que cuando App se las pasaba ya filtradas.
   const transaccionesVigentesTx = useMemo(() => transacciones.filter((t) => !estaCancelada(t)), [transacciones]);
   const [seccionIo, setSeccionIo] = useSessionState("ss-trans-io-seccion", "reporte");
+  // v3.47.1: grupos de la barra lateral plegables (se recuerda cuáles).
+  const [gruposIoPlegados, setGruposIoPlegados] = useSessionState("ss-trans-io-grupos-plegados", []);
+  const alternarGrupoIo = (g) => setGruposIoPlegados((prev) =>
+    (prev || []).includes(g) ? prev.filter((x) => x !== g) : [...(prev || []), g]);
   const [ioPlegado, setIoPlegado] = useSessionState("ss-trans-io-plegado", false);
 
   /* -------- Reporte semanal oficial a Dirección -------- */
@@ -16006,16 +16011,24 @@ function TransaccionesTab({ unidad, unidades, partidas, partidasApi, transaccion
               }}
             >{ioPlegado ? "»" : "«"}</button>
             {GRUPOS_TX_IO.map((grupo, gi) => {
-              const secs = SECCIONES_TX_IO.filter((x) => x.grupo === grupo);
+              const plegadoG = (gruposIoPlegados || []).includes(grupo);
+              const secs = SECCIONES_TX_IO.filter((x) => x.grupo === grupo && (!plegadoG || ioPlegado));
               return (
                 <React.Fragment key={grupo}>
                   {ioPlegado
                     ? (gi > 0 && <div style={{ height: 1, background: T.borderSoft, margin: "4px 6px" }} />)
                     : (
-                      <div style={{ fontSize: 10, fontWeight: 700, letterSpacing: "0.08em", textTransform: "uppercase",
-                        color: T.textFaint, padding: gi === 0 ? "2px 10px 4px" : "10px 10px 4px" }}>{grupo}</div>
+                      <button type="button" onClick={() => alternarGrupoIo(grupo)}
+                        title={plegadoG ? `Mostrar ${grupo}` : `Ocultar ${grupo}`}
+                        style={{ display: "flex", alignItems: "center", gap: 6, width: "100%", border: "none", background: "transparent",
+                          cursor: "pointer", fontFamily: T.fontUI, textAlign: "left",
+                          fontSize: 10, fontWeight: 700, letterSpacing: "0.08em", textTransform: "uppercase",
+                          color: T.textFaint, padding: gi === 0 ? "2px 10px 4px" : "10px 10px 4px" }}>
+                        <span style={{ flex: 1 }}>{grupo}</span>
+                        <span style={{ fontSize: 10 }}>{plegadoG ? "▾" : "▴"}</span>
+                      </button>
                     )}
-                  {!secs.length && !ioPlegado && (
+                  {!secs.length && !ioPlegado && !plegadoG && (
                     <div style={{ fontSize: 11.5, color: T.textFaint, fontStyle: "italic", padding: "2px 10px 4px" }}>Vacío por ahora</div>
                   )}
                   {secs.map((sec) => {

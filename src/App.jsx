@@ -480,8 +480,10 @@ const uid = () => {
 // MINOR = feature nueva, PATCH = fix/ajuste menor. Se muestra en el header de
 // la app y debe ir en el nombre del archivo que se comparte (App-v1.5.0.jsx).
 // ----------------------------------------------------------------------
-const APP_VERSION = "3.48.0";
+const APP_VERSION = "3.49.0";
 const CHANGELOG = [
+  { v: "3.49.0", desc: "Archivo > Autorizaciones Semanales y Programaciones de Pago: boton Ver en cada revision con fotografia guardada; abre lo que se envio (solo lectura) con totales por moneda, opcion de comparar contra la revision anterior (nuevos, cambios de importe y los que ya no van) y Descargar Excel. Las revisiones sin fotografia dicen Sin detalle guardado." },
+  { v: "3.48.1", desc: "Archivo: Autorizaciones Semanales y Programaciones de Pago quedan como secciones propias del grupo (antes juntas en Envios y Revisiones)." },
   { v: "3.48.0", desc: "Archivo > Envios y Revisiones: listado de las Autorizaciones semanales y de las Programaciones de pago enviadas, con el numero de revisiones de cada una; al desplegar se ven todas sus revisiones con fecha, transacciones e importe." },
   { v: "3.47.2", desc: "Importar / Exportar: los grupos de la barra lateral funcionan como acordeon; al abrir uno se pliegan los demas." },
   { v: "3.47.1", desc: "Importar / Exportar: los grupos de la barra lateral (Importar, Exportar, Reportes, Archivo) se pliegan y despliegan con clic en su titulo." },
@@ -13626,7 +13628,8 @@ const SECCIONES_TX_IO = [
   { id: "exportar",     grupo: "Reportes", label: "Autorización Semanal", corto: "AS" },
   { id: "reporte",      grupo: "Reportes", label: "Pagos del Día",       corto: "PD" },
   { id: "solicitudes",  grupo: "Archivo",  label: "SPP Generadas",       corto: "SPP" },
-  { id: "envios",       grupo: "Archivo",  label: "Envíos y Revisiones", corto: "ENV" },
+  { id: "envios-sem",   grupo: "Archivo",  label: "Autorizaciones Semanales", corto: "AUT" },
+  { id: "envios-dia",   grupo: "Archivo",  label: "Programaciones de Pago",   corto: "PRG" },
 ];
 
 /* v3.48.0 — Archivo › Envíos y Revisiones: listado (solo lectura) de lo que
@@ -13634,8 +13637,200 @@ const SECCIONES_TX_IO = [
    tipo "transacciones" (una fila por semana, con sus versiones v1, v2…);
    Programaciones de pago = envios_pagos (una fila por día, con R0, R1…).
    ▶ despliega las revisiones de cada una. */
-function EnviosRevisionesPanel({ unidad }) {
-  const [vista, setVista] = useSessionState("ss-envios-vista", "semanal");
+/* v3.49.0 — Fotografía de un envío: lo que llevaba esa revisión tal como se
+   congeló al enviarla (reportes_oficiales_detalle / envios_pagos_detalle).
+   Solo lectura; se puede comparar contra la revisión anterior que tenga
+   fotografía y descargar en Excel (con la comparación, si está activa). */
+const COLS_FOTO_SEMANAL = [
+  { k: "dia", h: "Día", w: 12 }, { k: "folio", h: "Folio", w: 16 }, { k: "area", h: "Área", w: 18 },
+  { k: "categoria", h: "Categoría", w: 24, izq: true }, { k: "rubro", h: "Rubro", w: 22, izq: true },
+  { k: "proyecto", h: "Proyecto", w: 16 }, { k: "zona", h: "Zona", w: 14 },
+  { k: "proveedor", h: "Proveedor", w: 32, izq: true }, { k: "concepto", h: "Concepto", w: 42, izq: true },
+  { k: "solicitante", h: "Solicitante", w: 18 }, { k: "importe", h: "Importe", w: 15, money: true }, { k: "moneda", h: "Moneda", w: 9 },
+];
+const COLS_FOTO_PAGOS = [
+  { k: "folio", h: "Folio", w: 16 }, { k: "proveedor", h: "Proveedor", w: 32, izq: true },
+  { k: "concepto", h: "Concepto", w: 42, izq: true }, { k: "zona", h: "Zona", w: 14 },
+  { k: "forma_pago", h: "Forma de pago", w: 15 }, { k: "referencia_pago", h: "Referencia", w: 16 },
+  { k: "banco", h: "Banco", w: 16 }, { k: "clabe", h: "CLABE", w: 20 }, { k: "numero_cuenta", h: "Cuenta", w: 16 },
+  { k: "folio_factura", h: "Folio factura", w: 15 }, { k: "importe", h: "Importe", w: 15, money: true }, { k: "moneda", h: "Moneda", w: 9 },
+];
+const ESTADO_FOTO = {
+  nuevo:   { label: "Nuevo",           fondo: "#E3F4E8", argb: "FFE3F4E8" },
+  cambio:  { label: "Cambió importe",  fondo: "#FFF4D6", argb: "FFFFF4D6" },
+  quitado: { label: "Ya no va",        fondo: "#FBE3E3", argb: "FFFBE3E3" },
+};
+
+function FotoEnvioModal({ unidad, semanal, rev, revs, tieneFoto, titulo, onClose }) {
+  const numDe = (r) => semanal ? r.version : r.revision;
+  const etq = (r) => semanal ? `v${r.version}` : `R${r.revision}`;
+  const COLS = semanal ? COLS_FOTO_SEMANAL : COLS_FOTO_PAGOS;
+  const anterior = revs.filter((r) => numDe(r) < numDe(rev) && tieneFoto(r)).sort((a, b) => numDe(b) - numDe(a))[0] || null;
+  const [comparar, setComparar] = useState(!!anterior);
+  const [filas, setFilas] = useState(null);
+  const [filasAnt, setFilasAnt] = useState(null);
+  const [error, setError] = useState("");
+  const leer = async (r) => {
+    const q = semanal
+      ? supabase.from("reportes_oficiales_detalle").select("*").eq("reporte_id", r.id)
+      : supabase.from("envios_pagos_detalle").select("*").eq("envio_id", String(r.id));
+    const { data, error: e } = await q;
+    if (e) throw e;
+    return data || [];
+  };
+  useEffect(() => {
+    let vivo = true;
+    (async () => {
+      try {
+        const [a, b] = await Promise.all([leer(rev), anterior ? leer(anterior) : Promise.resolve(null)]);
+        if (!vivo) return;
+        const orden = (x, y) => String(x.dia || "").localeCompare(String(y.dia || "")) || String(x.zona || "").localeCompare(String(y.zona || ""))
+          || String(x.proveedor || "").localeCompare(String(y.proveedor || ""));
+        setFilas(a.sort(orden)); setFilasAnt(b);
+      } catch (e) { if (vivo) setError(e.message || String(e)); }
+    })();
+    return () => { vivo = false; };
+  }, [rev.id]);
+
+  const clave = (f) => String((semanal ? f.origen_id : f.transaccion_id) || f.folio || `${f.proveedor}|${f.concepto}`);
+  const vista = (() => {
+    if (!filas) return [];
+    if (!comparar || !filasAnt) return filas.map((f) => ({ f, estado: null }));
+    const ant = new Map(filasAnt.map((f) => [clave(f), f]));
+    const act = new Set(filas.map(clave));
+    const out = filas.map((f) => {
+      const p = ant.get(clave(f));
+      const estado = !p ? "nuevo" : (Math.abs((Number(p.importe) || 0) - (Number(f.importe) || 0)) > 0.005 ? "cambio" : null);
+      return { f, estado, antes: p ? Number(p.importe) || 0 : null };
+    });
+    filasAnt.filter((f) => !act.has(clave(f))).forEach((f) => out.push({ f, estado: "quitado" }));
+    return out;
+  })();
+  const conteo = { nuevo: 0, cambio: 0, quitado: 0 };
+  vista.forEach((x) => { if (x.estado) conteo[x.estado]++; });
+  const totales = {};
+  vista.filter((x) => x.estado !== "quitado").forEach(({ f }) => {
+    const m = (f.moneda || "MXP") === "USD" ? "USD" : "MXP";
+    totales[m] = (totales[m] || 0) + (Number(f.importe) || 0);
+  });
+  const fmtImp = (v) => `$${(Number(v) || 0).toLocaleString("es-MX", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  const verComparacion = comparar && !!filasAnt;
+
+  const descargar = async () => {
+    await esperarLibrerias();
+    const wb = new ExcelJS.Workbook();
+    const ws = wb.addWorksheet(`${unidad} ${etq(rev)}`.slice(0, 31));
+    const cols = verComparacion ? [{ k: "_estado", h: `Vs ${etq(anterior)}`, w: 16 }, ...COLS] : COLS;
+    ws.columns = cols.map((c) => ({ width: c.w }));
+    const nombreDoc = semanal ? `Autorización Semanal — ${unidad} — ${titulo} — ${etq(rev)}` : `Programación de Pagos — ${unidad} — ${titulo} — ${etq(rev)}`;
+    const t = ws.addRow([nombreDoc]); t.font = { bold: true, size: 14, name: "Calibri" };
+    ws.mergeCells(t.number, 1, t.number, cols.length);
+    const s = ws.addRow([`Fotografía del envío del ${rev.enviado_en ? formatFechaHora(rev.enviado_en) : "—"} · ${vista.filter((x) => x.estado !== "quitado").length} registros · ${fmtTotalesPorMoneda(totales)}` +
+      (verComparacion ? ` · contra ${etq(anterior)}: ${conteo.nuevo} nuevo(s), ${conteo.cambio} con cambio de importe, ${conteo.quitado} que ya no van` : "")]);
+    s.font = { size: 10, color: { argb: "FF6B7785" }, name: "Calibri" };
+    ws.mergeCells(s.number, 1, s.number, cols.length);
+    ws.addRow([]);
+    const hr = ws.addRow(cols.map((c) => c.h));
+    hr.eachCell((c) => {
+      c.font = { bold: true, color: { argb: "FFFFFFFF" }, name: "Calibri" };
+      c.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FF3E5C76" } };
+      c.alignment = { horizontal: "center", vertical: "middle", wrapText: true };
+    });
+    vista.forEach(({ f, estado, antes }) => {
+      const row = ws.addRow(cols.map((c) => c.k === "_estado"
+        ? (estado ? ESTADO_FOTO[estado].label + (estado === "cambio" ? ` (antes ${fmtImp(antes)})` : "") : "")
+        : c.money ? Number(f[c.k]) || 0 : (f[c.k] ?? "")));
+      cols.forEach((c, i) => {
+        const cell = row.getCell(i + 1);
+        cell.font = { name: "Calibri", size: 10, strike: estado === "quitado" && c.k !== "_estado" };
+        cell.alignment = { horizontal: c.money ? "right" : (c.izq ? "left" : "center"), vertical: "top", wrapText: !!c.izq };
+        if (c.money) cell.numFmt = '"$"#,##0.00';
+        if (estado) cell.fill = { type: "pattern", pattern: "solid", fgColor: { argb: ESTADO_FOTO[estado].argb } };
+      });
+    });
+    ws.addRow([]);
+    Object.entries(totales).forEach(([m, v]) => {
+      const row = ws.addRow([`TOTAL ${m}`, ...Array(Math.max(cols.length - 3, 0)).fill(""), v]);
+      row.font = { bold: true, name: "Calibri" };
+      row.getCell(cols.length - 1).numFmt = '"$"#,##0.00';
+    });
+    ws.views = [{ state: "frozen", ySplit: 4 }];
+    const buf = await wb.xlsx.writeBuffer();
+    const nombre = semanal
+      ? `Autorizacion Semanal ${unidad} - ${titulo} - ${etq(rev)}${verComparacion ? ` vs ${etq(anterior)}` : ""}.xlsx`
+      : `Programacion Pagos-${unidad}-${rev.fecha_pago}-${etq(rev)}${verComparacion ? ` vs ${etq(anterior)}` : ""}.xlsx`;
+    descargarBlob(new Blob([buf], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }), nombre.replace(/[\\/:*?"<>|]/g, "-"));
+  };
+
+  return (
+    <Modal title={`${semanal ? "Autorización Semanal" : "Programación de Pagos"} — ${titulo} — ${etq(rev)}`}
+      subtitle={`Fotografía de lo enviado el ${rev.enviado_en ? formatFechaHora(rev.enviado_en) : "—"}. Solo lectura: no cambia aunque las transacciones se editen después.`}
+      onClose={onClose} width={1200}>
+      <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap", marginBottom: 12 }}>
+        {anterior ? (
+          <label style={{ display: "flex", gap: 6, alignItems: "center", fontSize: 12.5, cursor: "pointer" }}>
+            <input type="checkbox" checked={comparar} onChange={(e) => setComparar(e.target.checked)} />
+            Comparar con la anterior ({etq(anterior)})
+          </label>
+        ) : (
+          <span style={{ fontSize: 11.5, color: T.textFaint }}>
+            {numDe(rev) > (semanal ? 1 : 0) ? "La revisión anterior no tiene fotografía: no se puede comparar." : "Es la primera revisión: no hay contra qué comparar."}
+          </span>
+        )}
+        {verComparacion && (
+          <span style={{ display: "flex", gap: 8, fontSize: 11.5 }}>
+            {Object.entries(ESTADO_FOTO).map(([k, e]) => (
+              <span key={k} style={{ background: e.fondo, color: "#333", borderRadius: 4, padding: "2px 7px" }}>{e.label}: {conteo[k]}</span>
+            ))}
+          </span>
+        )}
+        <div style={{ flex: 1 }} />
+        <span style={{ fontSize: 12, color: T.textDim }}>
+          {filas ? `${vista.filter((x) => x.estado !== "quitado").length} registros · ${fmtTotalesPorMoneda(totales)}` : ""}
+        </span>
+        <Button onClick={descargar} disabled={!filas}>Descargar Excel</Button>
+      </div>
+      {error && <div style={{ color: T.red, fontSize: 12 }}>No se pudo leer la fotografía: {error}</div>}
+      {!filas && !error && <div style={{ fontSize: 12, color: T.textFaint, padding: 12 }}>Cargando…</div>}
+      {filas && (
+        <div style={{ overflow: "auto", maxHeight: "62vh", border: `1px solid ${T.borderSoft}`, borderRadius: 8 }}>
+          <table style={{ borderCollapse: "collapse", fontSize: 11.5, width: "100%" }}>
+            <thead>
+              <tr>
+                {verComparacion && <th style={{ position: "sticky", top: 0, background: "#3E5C76", color: "#fff", padding: "6px 8px", whiteSpace: "nowrap" }}>Vs {etq(anterior)}</th>}
+                {COLS.map((c) => (
+                  <th key={c.k} style={{ position: "sticky", top: 0, background: "#3E5C76", color: "#fff", fontWeight: 600, padding: "6px 8px", whiteSpace: "nowrap" }}>{c.h}</th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {vista.map(({ f, estado, antes }, i) => (
+                <tr key={f.id || i} style={{ background: estado ? ESTADO_FOTO[estado].fondo : "transparent", color: estado ? "#222" : undefined }}>
+                  {verComparacion && (
+                    <td style={{ padding: "4px 8px", borderTop: `1px solid ${T.borderSoft}`, whiteSpace: "nowrap", fontWeight: 600 }}>
+                      {estado ? ESTADO_FOTO[estado].label : ""}{estado === "cambio" ? <span style={{ fontWeight: 400 }}> (antes {fmtImp(antes)})</span> : null}
+                    </td>
+                  )}
+                  {COLS.map((c) => (
+                    <td key={c.k} style={{ padding: "4px 8px", borderTop: `1px solid ${T.borderSoft}`, verticalAlign: "top",
+                      textAlign: c.money ? "right" : (c.izq ? "left" : "center"), whiteSpace: c.izq ? "normal" : "nowrap",
+                      textDecoration: estado === "quitado" ? "line-through" : "none" }}>
+                      {c.money ? fmtImp(f[c.k]) : String(f[c.k] ?? "")}
+                    </td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </Modal>
+  );
+}
+
+function EnviosRevisionesPanel({ unidad, vista = "semanal" }) {
+  const [conFoto, setConFoto] = useState(() => new Set());
+  const [viendo, setViendo] = useState(null);
   const [semanales, setSemanales] = useState([]);
   const [diarios, setDiarios] = useState([]);
   const [cargando, setCargando] = useState(true);
@@ -13655,6 +13850,17 @@ function EnviosRevisionesPanel({ unidad }) {
       if (!vivo) return;
       if (a.error || b.error) setError((a.error || b.error).message);
       setSemanales(a.data || []); setDiarios(b.data || []);
+      /* Qué revisiones tienen fotografía guardada: las semanales siempre la
+         guardaron; las programaciones de pago, solo desde nov-2026. */
+      /* v_envios_con_foto (77-v-envios-con-foto.sql): una fila por envío con
+         detalle; evita traer miles de filas de detalle solo para saber cuáles hay. */
+      const ids = new Set();
+      const todos = [...(a.data || []).map((r) => String(r.id)), ...(b.data || []).map((r) => String(r.id))];
+      for (let i = 0; i < todos.length; i += 150) {
+        const { data } = await supabase.from("v_envios_con_foto").select("id").in("id", todos.slice(i, i + 150));
+        (data || []).forEach((d) => ids.add(String(d.id)));
+      }
+      if (vivo) setConFoto(ids);
       setCargando(false);
     })();
     return () => { vivo = false; };
@@ -13690,17 +13896,13 @@ function EnviosRevisionesPanel({ unidad }) {
     : fmtFecha(g.k);
 
   return (
-    <Panel title="Envíos y Revisiones"
-      subtitle="Lo que ya se envió desde esta compañía, con todas sus revisiones. Solo consulta: para reenviar se usa Autorización Semanal o Pagos del Día."
+    <Panel title={semanal ? "Autorizaciones Semanales" : "Programaciones de Pago"}
+      subtitle={semanal
+        ? "Las Autorizaciones Semanales enviadas por esta compañía, con todas sus revisiones. Solo consulta: para enviar o reenviar se usa Reportes › Autorización Semanal."
+        : "Las Programaciones de pago enviadas por esta compañía, una por día de pago, con todas sus revisiones. Solo consulta: para enviar o reenviar se usa Reportes › Pagos del Día."}
       right={<Button variant="ghost" onClick={() => setRecarga((n) => n + 1)} disabled={cargando}>{cargando ? "Cargando…" : "Actualizar"}</Button>}>
       <div style={{ display: "flex", gap: 6, marginBottom: 12, flexWrap: "wrap", alignItems: "center" }}>
-        <Button variant={semanal ? "primary" : "ghost"} onClick={() => setVista("semanal")}>
-          Autorizaciones semanales ({gruposSem.length})
-        </Button>
-        <Button variant={!semanal ? "primary" : "ghost"} onClick={() => setVista("diario")}>
-          Programaciones de pago ({gruposDia.length})
-        </Button>
-        <span style={{ fontSize: 11.5, color: T.textFaint, marginLeft: 6 }}>
+        <span style={{ fontSize: 11.5, color: T.textFaint }}>
           {grupos.length} {semanal ? "semana(s)" : "día(s)"} · {totalRevs} envío(s) contando revisiones
         </span>
       </div>
@@ -13721,6 +13923,7 @@ function EnviosRevisionesPanel({ unidad }) {
                 <th style={th}>Enviada</th>
                 <th style={{ ...th, textAlign: "right" }}>Transacciones</th>
                 <th style={{ ...th, textAlign: "right" }}>Importe</th>
+                <th style={{ ...th, width: 150 }}>Fotografía</th>
               </tr>
             </thead>
             <tbody>
@@ -13737,6 +13940,11 @@ function EnviosRevisionesPanel({ unidad }) {
                       <td style={{ ...td, whiteSpace: "nowrap" }}>{g.ult.enviado_en ? formatFechaHora(g.ult.enviado_en) : "—"}</td>
                       <td style={tdN}>{nDe(g.ult) ?? "—"}</td>
                       <td style={tdN}>{importeDe(g.ult)}</td>
+                      <td style={td} onClick={(e) => e.stopPropagation()}>
+                        {conFoto.has(String(g.ult.id))
+                          ? <Button variant="ghost" onClick={() => setViendo({ rev: g.ult, g })}>Ver {etiquetaRev(g.ult)}</Button>
+                          : <span style={{ fontSize: 11, color: T.textFaint }}>Sin detalle guardado</span>}
+                      </td>
                     </tr>
                     {abierto && g.revs.map((r) => (
                       <tr key={r.id} style={{ background: T.panelAlt }}>
@@ -13747,6 +13955,11 @@ function EnviosRevisionesPanel({ unidad }) {
                         <td style={{ ...td, whiteSpace: "nowrap", color: T.textDim }}>{r.enviado_en ? formatFechaHora(r.enviado_en) : "—"}</td>
                         <td style={{ ...tdN, color: T.textDim }}>{nDe(r) ?? "—"}</td>
                         <td style={{ ...tdN, color: T.textDim }}>{importeDe(r)}</td>
+                        <td style={td}>
+                          {conFoto.has(String(r.id))
+                            ? <Button variant="ghost" onClick={() => setViendo({ rev: r, g })}>Ver</Button>
+                            : <span style={{ fontSize: 11, color: T.textFaint }}>Sin detalle guardado</span>}
+                        </td>
                       </tr>
                     ))}
                   </React.Fragment>
@@ -13755,6 +13968,10 @@ function EnviosRevisionesPanel({ unidad }) {
             </tbody>
           </table>
         </div>
+      )}
+      {viendo && (
+        <FotoEnvioModal unidad={unidad} semanal={semanal} rev={viendo.rev} revs={viendo.g.revs}
+          tieneFoto={(r) => conFoto.has(String(r.id))} titulo={tituloDe(viendo.g)} onClose={() => setViendo(null)} />
       )}
     </Panel>
   );
@@ -16342,9 +16559,8 @@ function TransaccionesTab({ unidad, unidades, partidas, partidasApi, transaccion
               <PegarTransaccionesPanel unidad={unidad} partidas={partidas} proveedores={proveedoresApi.rows}
                 cuentas={cuentasApi.rows} transaccionesApi={transaccionesApi} transacciones={transUnidad} />
             </div>
-            <div style={{ display: seccionIo === "envios" ? "block" : "none" }}>
-              {seccionIo === "envios" && <EnviosRevisionesPanel unidad={unidad} />}
-            </div>
+            {seccionIo === "envios-sem" && <EnviosRevisionesPanel unidad={unidad} vista="semanal" />}
+            {seccionIo === "envios-dia" && <EnviosRevisionesPanel unidad={unidad} vista="diario" />}
             <div style={{ display: seccionIo === "masiva" ? "block" : "none" }}>
               <ImportarTransaccionesPanel partidas={partidas} proveedores={proveedoresApi.rows} cuentas={cuentasApi.rows} transaccionesApi={transaccionesApi} />
             </div>

@@ -480,8 +480,9 @@ const uid = () => {
 // MINOR = feature nueva, PATCH = fix/ajuste menor. Se muestra en el header de
 // la app y debe ir en el nombre del archivo que se comparte (App-v1.5.0.jsx).
 // ----------------------------------------------------------------------
-const APP_VERSION = "3.50.1";
+const APP_VERSION = "3.51.0";
 const CHANGELOG = [
+  { v: "3.51.0", desc: "Rendimiento en Transacciones: el filtrado, orden y datos de partida de las transacciones se recalculan solo cuando cambian los datos, la compania, los filtros o el orden (no en cada tecla); busqueda de partida por indice; los contratos de cliente se leen una vez por compania." },
   { v: "3.50.1", desc: "Importar / Exportar: cada seccion se carga hasta que se abre por primera vez (antes se cargaban todas al entrar)." },
   { v: "3.50.0", desc: "Archivo > Autorizaciones Semanales y Programaciones de Pago: paginadas en el servidor de 10 en 10; solo se leen las de la pagina visible (requiere 78-v-envios-resumen.sql)." },
   { v: "3.49.0", desc: "Archivo > Autorizaciones Semanales y Programaciones de Pago: boton Ver en cada revision con fotografia guardada; abre lo que se envio (solo lectura) con totales por moneda, opcion de comparar contra la revision anterior (nuevos, cambios de importe y los que ya no van) y Descargar Excel. Las revisiones sin fotografia dicen Sin detalle guardado." },
@@ -14165,7 +14166,11 @@ function CompraPPDDesdeSeleccionModal({ modo, seleccion, transUnidad, partidasUn
 
 function TransaccionesTab({ unidad, unidades, partidas, partidasApi, transacciones, transaccionesApi, proveedoresApi, cuentasApi, perfilesApi, notasApi, session, zonas = ZONAS_RESPALDO, gruposZona = {}, seedTransaccion, onSeedConsumido, listasSat, esAdmin = false }) {
   const [ppdModo, setPpdModo] = useState(null); // v3.19.0: "agrupar" | "asignar"
-  const partidasUnidad = partidas.filter((p) => p.unidad === unidad);
+  /* v3.51.0 (rendimiento): lo que se deriva de las ~3 mil transacciones y
+     las partidas se recalcula solo cuando cambian los datos, la compañía,
+     los filtros o el orden — no en cada tecla de un formulario. */
+  const partidasUnidad = useMemo(() => partidas.filter((p) => p.unidad === unidad), [partidas, unidad]);
+  const partidaPorId = useMemo(() => new Map(partidasUnidad.map((p) => [p.id, p])), [partidasUnidad]);
   const tiposCambio = useTiposCambio();
   const proyectosUnidad = unidades[unidad]?.proyectos || [];
   const marcadoresProyecto = marcadoresDisponibles(proyectosUnidad);
@@ -14195,17 +14200,25 @@ function TransaccionesTab({ unidad, unidades, partidas, partidasApi, transaccion
   // componente: fallaba en la consola sin que nada visible ocurriera.
   const [sppDe, setSppDe] = useState(null);
   const cuentasDelProveedorSeleccionado = form.proveedor_id ? cuentasApi.rows.filter((c) => c.proveedor_id === form.proveedor_id) : [];
-  const transUnidad = transacciones.filter((t) => t.unidad_detectada === unidad);
-  // v3.27.0: contratos con clientes, para asignarle a la transacción el suyo.
-  const contratosClienteApi = useCollection("contratos_cliente", "numero");
-  const contratosDeUnidad = contratosClienteApi.rows.filter((c) => c.unidad === unidad)
+  const transUnidad = useMemo(() => transacciones.filter((t) => t.unidad_detectada === unidad), [transacciones, unidad]);
+  /* v3.27.0: contratos con clientes, para asignarle a la transacción el suyo.
+     v3.51.0: lectura simple, sin suscripción en vivo (la lista casi no cambia
+     y ya hay otra conexión en vivo en Contratos); se relee al cambiar de compañía. */
+  const [contratosCliente, setContratosCliente] = useState([]);
+  useEffect(() => {
+    let vivo = true;
+    supabase.from("contratos_cliente").select("id, numero, unidad, status").eq("unidad", unidad).order("numero")
+      .then(({ data }) => { if (vivo) setContratosCliente(data || []); });
+    return () => { vivo = false; };
+  }, [unidad]);
+  const contratosDeUnidad = contratosCliente.filter((c) => c.unidad === unidad)
     .sort((a, b) => String(a.numero).localeCompare(String(b.numero)));
   const desbloqueoPago = useDesbloqueoPago(editId ? transUnidad.find((x) => x.id === editId) : null, form,
     modalOpen ? editId || "nueva" : null);
   /* ID SAE del proveedor: vive en el catálogo de proveedores, no en la
      transacción. Solo existe si la transacción está ligada al catálogo
      (proveedor_id); con el proveedor solo como texto no hay de dónde sacarlo. */
-  const idSaePorProveedor = new Map(proveedoresApi.rows.map((p) => [p.id, (p.id_sae || "").trim()]));
+  const idSaePorProveedor = useMemo(() => new Map(proveedoresApi.rows.map((p) => [p.id, (p.id_sae || "").trim()])), [proveedoresApi.rows]);
   const idSaeProv = (t) => (t.proveedor_id && idSaePorProveedor.get(t.proveedor_id)) || "";
   /* Una cancelada sin partida no es trabajo pendiente: no se vincula a nada.
      Pasa cuando se elimina una partida que solo tenía canceladas. */
@@ -14243,7 +14256,7 @@ function TransaccionesTab({ unidad, unidades, partidas, partidasApi, transaccion
   }, [transacciones]);
   const adjDe = (t) => resumenAdj.get(t.id) || null;
 
-  const partidaDe = (t) => partidasUnidad.find((p) => p.id === t.partida_id);
+  const partidaDe = (t) => partidaPorId.get(t.partida_id);
   /* Compras PPD en acordeón: solo una muestra sus parcialidades a la vez. Un
      clic en la fila de la compra la abre o la cierra; un clic en cualquier
      otra transacción (que no sea una de sus parcialidades) la cierra. */
@@ -14256,7 +14269,7 @@ function TransaccionesTab({ unidad, unidades, partidas, partidasApi, transaccion
      P<n> de una cancelada no se reutiliza, porque su folio ya existe. */
   const hijasDe = (padre) => transUnidad.filter((x) => x.transaccion_padre_id === padre.id)
     .sort((a, b) => (a.num_parcialidad || 0) - (b.num_parcialidad || 0));
-  const transPorId = new Map(transUnidad.map((x) => [x.id, x]));
+  const transPorId = useMemo(() => new Map(transUnidad.map((x) => [x.id, x])), [transUnidad]);
   const padreDe = (t) => (t?.transaccion_padre_id ? transPorId.get(t.transaccion_padre_id) || null : null);
   /* Lo pagado de una fila de la tabla, para el encabezado de su grupo. Una
      compra PPD aparece como el bloque de parcialidades que cae en ese grupo
@@ -14352,7 +14365,7 @@ function TransaccionesTab({ unidad, unidades, partidas, partidasApi, transaccion
      el texto de la opción: se traduce para no dejar un filtro invisible. */
   const filtroAdj = ({ "Sin factura": "sin:factura", "Sin comprobante": "sin:comprobante",
                        "Sin ningún adjunto": "ninguno" })[filtros.adjuntos] || filtros.adjuntos || "Todos";
-  const transFiltradas = transUnidad.filter((t) => {
+  const transFiltradas = useMemo(() => transUnidad.filter((t) => {
     if (filtros.fechaDesde && (!t.dia || t.dia < filtros.fechaDesde)) return false;
     if (filtros.fechaHasta && (!t.dia || t.dia > filtros.fechaHasta)) return false;
     /* v2.97.1: se quitaron los filtros Dirección, Pagos, Canceladas,
@@ -14372,17 +14385,17 @@ function TransaccionesTab({ unidad, unidades, partidas, partidasApi, transaccion
       if (!enTexto) return false;
     }
     return true;
-  });
+  }), [transUnidad, filtros, partidaPorId, idSaePorProveedor]);
   const filtrosActivos = filtros.texto.trim() || filtros.fechaDesde || filtros.fechaHasta || !!filtros.mensual;
   const limpiarFiltros = () => setFiltros({ texto: "", fechaDesde: "", fechaHasta: "", reportado: "Todos", enviadoPagos: "Todos", adjuntos: "Todos", canceladas: "ocultar", registro: "Todas", proyecto: "", moneda: "", rubro: "", mensual: false });
 
-  const transOrdenadas = sortRows(transFiltradas, sort, {
+  const transOrdenadas = useMemo(() => sortRows(transFiltradas, sort, {
     importe: (r) => Number(r.importe) || 0,
     proveedor: (r) => (r.proveedor || "").toLowerCase(),
     id_sae_proveedor: (r) => idSaeProv(r).toLowerCase(),
     dia: (r) => r.dia || "",
     partida: (r) => (partidaDe(r)?.concepto || "").toLowerCase(),
-  });
+  }), [transFiltradas, sort, partidaPorId, idSaePorProveedor]);
 
   // Enriquece cada transacción con datos de su partida vinculada, para poder
   // agrupar por Proyecto/Rubro/Mes aunque esos campos no vivan en la transacción misma.
@@ -14403,7 +14416,7 @@ function TransaccionesTab({ unidad, unidades, partidas, partidasApi, transaccion
       // se agrupa con su propio nombre.
       _zonaGrupo: t.zona ? (gruposZona[String(t.zona).trim().toLowerCase()] || t.zona) : SIN_DATO };
   };
-  const transEnriquecidas = transOrdenadas.map(enriquecer);
+  const transEnriquecidas = useMemo(() => transOrdenadas.map(enriquecer), [transOrdenadas, partidaPorId, gruposZona]);
 
   const [groupBys, setGroupBys] = usePrefState("pref-transacciones-groupbys", [], sanearGroupBys(GROUP_OPCIONES_TRANS));
   /* Quien ya tenía guardado "agrupar por Zona" pasa una sola vez al grupo de

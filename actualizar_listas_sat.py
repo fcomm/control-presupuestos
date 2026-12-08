@@ -400,10 +400,21 @@ def cargar_fuente(f, catalogo):
          json={"lote_vigente": lote, "hash": huella, "filas": len(filas), "url": f["url"],
                "supuesto": f["supuesto"], "actualizado_en": ahora, "revisado_en": ahora})
 
-    # Y se borra el anterior. Si esto falla no pasa nada visible: la vista ya
-    # no lo muestra, y se limpia en la siguiente carga de esta fuente.
+    # Y se borra el anterior. Antes era un solo DELETE de ~260 mil filas que
+    # se pasaba del tiempo límite y fallaba en silencio: llegaron a juntarse
+    # 10 lotes de 69_firmes (2.6 millones de filas, 500 MB). Ahora se borra en
+    # bloques con la función sat_listas_purgar (79-sat-listas-purgar.sql),
+    # que deja solo el lote vigente de la fuente. Si falla no pasa nada
+    # visible: la vista ya no lo muestra y se reintenta en la siguiente carga.
     try:
-        rest("DELETE", "sat_listas", params={"fuente": f"eq.{f['fuente']}", "lote": f"neq.{lote}"})
+        total = 0
+        while True:
+            n = rest("POST", "rpc/sat_listas_purgar", json={"p_fuente": f["fuente"], "p_max": 50000}) or 0
+            total += int(n)
+            if int(n) < 50000:
+                break
+        if total:
+            print(f"    Se borraron {total:,} filas de lotes anteriores.")
     except Exception as e:
         print(f"    Aviso: quedó el lote anterior sin borrar ({e})")
 

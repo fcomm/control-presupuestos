@@ -6,3 +6,6 @@ dist/
 credenciales.json
 token.json
 .env
+# Copias viejas archivadas (2026-12-08)
+_archivo/
+__pycache__/

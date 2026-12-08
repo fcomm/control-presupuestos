@@ -480,8 +480,9 @@ const uid = () => {
 // MINOR = feature nueva, PATCH = fix/ajuste menor. Se muestra en el header de
 // la app y debe ir en el nombre del archivo que se comparte (App-v1.5.0.jsx).
 // ----------------------------------------------------------------------
-const APP_VERSION = "3.43.0";
+const APP_VERSION = "3.43.1";
 const CHANGELOG = [
+  { v: "3.43.1", desc: "Exportar transacciones: fechas Desde/Hasta y botones Columnas/Generar Excel en una sola fila." },
   { v: "3.43.0", desc: "Exportar transacciones: la tarjeta Transacciones (Excel) va a todo lo ancho debajo de Pagos de Semana (oficial) y muestra una vista previa de las primeras filas del Excel." },
   { v: "3.42.0", desc: "Exportar transacciones: rango de fechas Desde/Hasta (día de pago) en el Excel de transacciones; la tarjeta semanal se llama ahora Pagos de Semana (oficial)." },
   { v: "3.41.1", desc: "Transacciones: la columna Partida se muestra como texto (concepto y folio de la partida, o Sin partida en ambar) en lugar de un selector en cada renglon. La partida se cambia al abrir la transaccion." },
@@ -16087,23 +16088,18 @@ function TransaccionesTab({ unidad, unidades, partidas, partidasApi, transaccion
                 El gasto real con los datos de su partida —folio, rubro, proyecto— en columnas
                 propias. Respeta el agrupamiento de la vista, con subtotal por grupo y por moneda.
               </div>
-              <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
-                <div style={{ display: "flex", gap: 8, width: "100%", maxWidth: 560, alignItems: "flex-end" }}>
-                  <Field label="Desde (día de pago)" style={{ flex: 1 }}>
-                    <TextInput type="date" value={expDesde} onChange={(e) => setExpDesde(e.target.value)} />
-                  </Field>
-                  <Field label="Hasta" style={{ flex: 1 }}>
-                    <TextInput type="date" value={expHasta} onChange={(e) => setExpHasta(e.target.value)} />
-                  </Field>
-                  {(expDesde || expHasta) && (
-                    <Button variant="ghost" onClick={() => { setExpDesde(""); setExpHasta(""); }} title="Quitar el rango de fechas">✕</Button>
-                  )}
-                </div>
-                <div style={{ fontSize: 11, color: T.textFaint, width: "100%" }}>
-                  {expDesde || expHasta
-                    ? `${nExpRango} de ${transEnriquecidas.length} transacciones en el rango`
-                    : "Sin rango: toma todas las del filtro"}
-                </div>
+              {/* v3.43.1: fechas y botones en una sola fila */}
+              <div style={{ display: "flex", gap: 8, alignItems: "flex-end", flexWrap: "wrap" }}>
+                <Field label="Desde (día de pago)" style={{ width: 170 }}>
+                  <TextInput type="date" value={expDesde} onChange={(e) => setExpDesde(e.target.value)} />
+                </Field>
+                <Field label="Hasta" style={{ width: 170 }}>
+                  <TextInput type="date" value={expHasta} onChange={(e) => setExpHasta(e.target.value)} />
+                </Field>
+                {(expDesde || expHasta) && (
+                  <Button variant="ghost" onClick={() => { setExpDesde(""); setExpHasta(""); }} title="Quitar el rango de fechas">✕</Button>
+                )}
+                <div style={{ width: 8 }} />
                 <ColumnVisibilityControl
                   columns={COLUMNAS_EXPORT_TX}
                   hidden={expVis.hidden} onToggle={expVis.toggle} onShowAll={expVis.showAll}
@@ -16117,6 +16113,9 @@ function TransaccionesTab({ unidad, unidades, partidas, partidasApi, transaccion
               <div style={{ marginTop: 14 }}>
                 <div style={{ fontSize: 11.5, fontWeight: 600, color: T.textDim, marginBottom: 6 }}>
                   Vista previa · primeras {Math.min(PREVIEW_EXP_MAX, nExpRango)} de {nExpRango} transacciones
+                  <span style={{ fontWeight: 400, color: T.textFaint }}>
+                    {expDesde || expHasta ? ` · ${nExpRango} de ${transEnriquecidas.length} del filtro caen en el rango` : " · sin rango de fechas"}
+                  </span>
                 </div>
                 {!previewExp.length ? (
                   <div style={{ fontSize: 11.5, color: T.textFaint, padding: "10px 0" }}>No hay transacciones con el filtro y el rango actuales.</div>

@@ -45,95 +45,19 @@ esperarLibrerias().catch(() => {});
 import { useCollection } from "./useCollection";
 import { supabase } from "./supabaseClient";
 
-/* ----------------------------------------------------------------------
-   TOKENS
----------------------------------------------------------------------- */
-/* ----------------------------------------------------------------------
-   TEMA CLARO / OSCURO — el mismo esquema que Control de Inventarios.
-   Las dos paletas tienen las mismas llaves y toda la app pinta desde T, así
-   que cambiar de tema es cambiar de objeto. Se escoge al cargar la página y
-   cambiarlo recarga: T se lee al pintar, y recargar es la única forma de que
-   ningún componente se quede con colores del tema anterior.
-   El default es el claro, el que la app ha tenido siempre.
-   Los PDF y los Excel NO siguen el tema: son documentos para imprimir y
-   mandar, y llevan sus propios colores.
----------------------------------------------------------------------- */
-const PALETA_CLARA = {
-  bg: "#F5F6F8",
-  panel: "#FFFFFF",
-  panelAlt: "#ECEEF1",
-  border: "#DCDFE3",
-  borderSoft: "#E7E9EC",
-  text: "#232A31",
-  textDim: "#5B6B79",
-  textFaint: "#8B99A6",
-  accent: "#3E5C76",
-  accentDim: "#2F4A63",
-  accentBg: "#DCE4EC",
-  amber: "#B8791C",
-  amberDim: "#8A5A16",
-  teal: "#1E8F73",
-  red: "#C0483F",
-  blue: "#3E6E8E",
-  onAccent: "#FFFFFF",      // letra sobre fondo `accent` (botón principal, pestaña activa)
-  /* Texto seleccionado: color propio. Con accentBg, que también pinta la fila
-     bajo el cursor y lo activo, la selección se perdía encima de una fila. */
-  sel: "#2F4A63",
-  selText: "#FFFFFF",
-  avisoBg: "#FDF8EF",       // fondo de los avisos con borde ámbar
-  fondoUsd: "#EEF4FB",      // renglones en dólares
-  ppd: "#6E56A0",           // compras en parcialidades
-  fondoPpd: "#F6F3FB",
-  niveles: ["#EEF1F4", "#F4F6F8", "#F8F9FB"],       // grupos anidados de tablas
-  tablaHead: "#D2D6DB",     // encabezado y total del reporte comparativo
-  tablaCelda: "#EEF0F2",
-  tablaNiveles: ["#DCE1E6", "#E6EAEE", "#EEF1F4"],
-  sombra: "rgba(0,0,0,0.18)",
-  esquema: "light",         // color-scheme de los controles nativos (fecha, select)
-  fontUI: "-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif",
-  fontMono: "ui-monospace, SFMono-Regular, 'SF Mono', Consolas, 'Liberation Mono', monospace",
-};
-
-/* Oscuro: el de Inventarios. Los acentos se aclaran porque un azul o un rojo
-   oscuros no se leen sobre fondo oscuro, y `accentDim` pasa a ser texto claro. */
-const PALETA_OSCURA = {
-  bg: "#16181A",
-  panel: "#1E2124",
-  panelAlt: "#2A2E31",
-  border: "#33373B",
-  borderSoft: "#2A2E31",
-  text: "#E7E5DF",
-  textDim: "#A2A6A9",
-  textFaint: "#6B7074",
-  accent: "#7FA7C9",
-  accentDim: "#B9D2E8",
-  accentBg: "#25313C",
-  amber: "#D9B264",
-  amberDim: "#E6C88A",
-  teal: "#7FB8A5",
-  red: "#E48A7D",
-  blue: "#8DB4DC",
-  onAccent: "#11161B",
-  sel: "#4F7CA3",
-  selText: "#FFFFFF",
-  avisoBg: "#2B261A",
-  fondoUsd: "#1F2A35",
-  ppd: "#B4A0DC",
-  fondoPpd: "#252235",
-  niveles: ["#2A2E31", "#25292C", "#212427"],
-  tablaHead: "#33383D",
-  tablaCelda: "#202326",
-  tablaNiveles: ["#30353A", "#2B3034", "#26292D"],
-  sombra: "rgba(0,0,0,0.55)",
-  esquema: "dark",
-  fontUI: "-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif",
-  fontMono: "ui-monospace, SFMono-Regular, 'SF Mono', Consolas, 'Liberation Mono', monospace",
-};
-
-const TEMA_CLAVE = "cp.tema";
-const TEMA = (() => { try { return window.localStorage.getItem(TEMA_CLAVE) || "claro"; } catch { return "claro"; } })();
-const T = TEMA === "oscuro" ? PALETA_OSCURA : PALETA_CLARA;
-
+/* v3.52.0: la base común (tema, formatos, hooks y componentes pequeños) vive en src/base/. */
+import {
+  PALETA_CLARA, PALETA_OSCURA, TEMA_CLAVE, TEMA, T, cambiarTema,
+} from "./base/tema";
+import {
+  MESES, MES_ABR, fmtPct, money, fmtTotalesPorMoneda, hoyLocalISO, RE_FECHA_ISO, esFechaIso, dos, aFechaLocal, fmtFecha, fmtFechaHora, mostrarFecha, fechaCorta, lunesDe, numMx, r2, formatFechaHora, formatFechaCorta, alternarEnSet, sumaPorMoneda, filasDeNodo,
+} from "./base/formato";
+import {
+  Field, inputStyle, parsearFechaCorta, isoAMostrar, FechaInput, limpiarNumeroPegado, TextInput, Select, Button, IconButton, Pill, KpiCard, Panel, AvisosFlotantes, EmptyState, anclaMenu, ColumnVisibilityControl, MultiSelect, pilaModales, Modal, panelStyle, SortableTh, Paginador, tableStyle, thStyle, tdStyle,
+} from "./base/ui";
+import {
+  useSessionState, usePrefState, useSessionSetState, useColumnVisibility, useClickOutside, useColumnWidths, useColumnOrder, OPCIONES_POR_PAGINA, usePaginacion,
+} from "./base/hooks";
 /* El fondo de la página y los controles nativos se ponen aquí y no solo en el
    estilo del panel principal: el formulario público y el login se pintan sin
    él, y se verían con fondo blanco y calendarios claros en tema oscuro. */
@@ -142,11 +66,6 @@ try {
   document.documentElement.style.background = T.bg;
   if (document.body) document.body.style.background = T.bg;
 } catch { /* sin DOM */ }
-
-function cambiarTema() {
-  try { window.localStorage.setItem(TEMA_CLAVE, TEMA === "oscuro" ? "claro" : "oscuro"); } catch { /* sin almacenamiento */ }
-  window.location.reload();
-}
 
 // NO hay categoría "Diversos", y es deliberado.
 //
@@ -443,8 +362,6 @@ function estadoRubro(t, partida) {
 const rubroDeCategoria = (cat) =>
   (cat && RUBROS.find((r) => r.categorias.some((c) => igualTxt(c, cat)))?.rubro) || "";
 
-const MESES = ["Enero","Febrero","Marzo","Abril","Mayo","Junio","Julio","Agosto","Septiembre","Octubre","Noviembre","Diciembre"];
-
 /**
  * Identificador para filas nuevas. SIEMPRE devuelve un UUID válido.
  *
@@ -480,8 +397,9 @@ const uid = () => {
 // MINOR = feature nueva, PATCH = fix/ajuste menor. Se muestra en el header de
 // la app y debe ir en el nombre del archivo que se comparte (App-v1.5.0.jsx).
 // ----------------------------------------------------------------------
-const APP_VERSION = "3.51.0";
+const APP_VERSION = "3.52.0";
 const CHANGELOG = [
+  { v: "3.52.0", desc: "Reacomodo etapa 1 (sin cambios visibles): tema, formatos de dinero y fecha, hooks de estado y componentes pequenos (botones, campos, paneles, ventanas, paginador, columnas) pasan de App.jsx a src/base/." },
   { v: "3.51.0", desc: "Rendimiento en Transacciones: el filtrado, orden y datos de partida de las transacciones se recalculan solo cuando cambian los datos, la compania, los filtros o el orden (no en cada tecla); busqueda de partida por indice; los contratos de cliente se leen una vez por compania." },
   { v: "3.50.1", desc: "Importar / Exportar: cada seccion se carga hasta que se abre por primera vez (antes se cargaban todas al entrar)." },
   { v: "3.50.0", desc: "Archivo > Autorizaciones Semanales y Programaciones de Pago: paginadas en el servidor de 10 en 10; solo se leen las de la pagina visible (requiere 78-v-envios-resumen.sql)." },
@@ -994,11 +912,6 @@ const CHANGELOG = [
   { v: "1.0.0", desc: "Setup inicial: Vite + React + Supabase" },
 ];
 
-const MES_ABR = {
-  Enero: "ENE", Febrero: "FEB", Marzo: "MAR", Abril: "ABR", Mayo: "MAY", Junio: "JUN",
-  Julio: "JUL", Agosto: "AGO", Septiembre: "SEP", Octubre: "OCT", Noviembre: "NOV", Diciembre: "DIC",
-};
-
 function folioPrefix(unidad, mes, anio) {
   const abr = MES_ABR[mes] || String(mes || "").slice(0, 3).toUpperCase() || "GEN";
   const yy = String(anio || new Date().getFullYear()).slice(-2);
@@ -1192,7 +1105,6 @@ const montoParcialidadPura = (totalCampo, pct, num, otras, campo = "importe") =>
     : Math.round(total * (Number(h.pct_pago) || 0)) / 100), 0);
   return Math.round((total - vanOtras) * 100) / 100;
 };
-const fmtPct = (n) => `${(Math.round((Number(n) || 0) * 100) / 100).toLocaleString("es-MX", { maximumFractionDigits: 2 })} %`;
 const camposEditablesTransaccion = (obj) => Object.fromEntries(
   Object.entries(obj).filter(([k]) => !k.startsWith("_") && !CAMPOS_SISTEMA_TRANSACCION.has(k)));
 
@@ -1217,37 +1129,6 @@ function buildExtra(row, headers, promotedIdx) {
   return extra;
 }
 
-const money = (n, moneda = "MXP") =>
-  (moneda === "USD" ? "$" : "$") +
-  (Number(n) || 0).toLocaleString("es-MX", { minimumFractionDigits: 2, maximumFractionDigits: 2 }) +
-  (moneda === "USD" ? " USD" : "");
-
-/**
- * Convierte un objeto de totales por moneda —{ MXP: 1000, USD: 50 }— en el
- * texto que se muestra en encabezados de reporte: "$1,000.00 MXP · $50.00 USD".
- *
- * Estaba repetida, byte por byte, en tres generadores de reporte distintos
- * (cada uno construido en una sesión separada). Se consolida aquí para que
- * un ajuste futuro al formato se haga una sola vez, no en tres.
- */
-const fmtTotalesPorMoneda = (t) => Object.entries(t)
-  .map(([m, v]) => `$${(Number(v) || 0).toLocaleString("es-MX", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${m}`)
-  .join("   ·   ");
-
-/* ----------------------------------------------------------------------
-   TIPO DE CAMBIO OFICIAL (Banxico, publicado en el DOF)
----------------------------------------------------------------------- */
-/* Serie SF60653 de Banxico, la de la columna "Para pagos": para cada día, el
-   tipo de cambio con que se convierten ese día las obligaciones en dólares
-   (el publicado en el DOF el día hábil bancario anterior). Trae valor también
-   en fin de semana. La carga la App una vez; los componentes la leen por
-   contexto. */
-/* Fecha LOCAL de hoy. El hoyLocalISO() general usa UTC: después de las 6 p.m. en
-   México ya daría mañana, y el tipo de cambio sería el del día siguiente. */
-const hoyLocalISO = () => {
-  const d = new Date();
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-};
 const TipoCambioContext = React.createContext([]);
 const useTiposCambio = () => React.useContext(TipoCambioContext);
 
@@ -1396,51 +1277,6 @@ function MenuAcciones({ items, etiqueta = "Más acciones" }) {
     </span>
   );
 }
-
-/* ----------------------------------------------------------------------
-   FECHAS: toda la app muestra dd/mm/aa.
-   La base guarda y la app compara en ISO (2026-10-06): ordena bien como
-   texto y no depende del navegador. El formato es solo para mostrar, así
-   que se aplica en el último momento y nunca se guarda.
-   Las celdas de tablas, los encabezados de grupo, los PDF (autoTabla) y los
-   Excel (escribirExcel) se convierten solos: cualquier texto que sea
-   EXACTAMENTE una fecha ISO sale como dd/mm/aa. Lo que se arma a mano
-   (avisos, títulos) usa fmtFecha.
-   No aplica a los contratos, que llevan la fecha con letra (fechaLarga).
----------------------------------------------------------------------- */
-const RE_FECHA_ISO = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::\d{2}(?:\.\d+)?)?(Z|[+-]\d{2}(?::?\d{2})?)?)?$/;
-const esFechaIso = (v) => typeof v === "string" && RE_FECHA_ISO.test(v.trim());
-const dos = (n) => String(n).padStart(2, "0");
-
-/* Un timestamp ("2026-10-28 16:00:39+00") es un instante: se pasa a la hora
-   local antes de tomar el día, o lo de la noche saldría con el día siguiente.
-   Una fecha sola ("2026-10-06") es un día y se toma tal cual. */
-function aFechaLocal(v) {
-  if (v instanceof Date) return isNaN(v) ? null : v;
-  const t = String(v ?? "").trim();
-  const m = RE_FECHA_ISO.exec(t);
-  if (!m) return null;
-  if (m[4] === undefined) return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
-  // Postgres manda la zona como "+00"; Date solo entiende "+00:00".
-  const d = new Date(t.replace(" ", "T").replace(/([+-]\d{2})$/, "$1:00"));
-  return isNaN(d) ? null : d;
-}
-function fmtFecha(v) {
-  if (v === null || v === undefined || v === "") return "";
-  const d = aFechaLocal(v);
-  if (!d) return String(v);
-  return `${dos(d.getDate())}/${dos(d.getMonth() + 1)}/${String(d.getFullYear()).slice(-2)}`;
-}
-function fmtFechaHora(v) {
-  if (v === null || v === undefined || v === "") return "";
-  const d = aFechaLocal(v);
-  if (!d) return String(v);
-  return `${fmtFecha(d)} ${dos(d.getHours())}:${dos(d.getMinutes())}`;
-}
-/* Para celdas y valores que pueden ser fecha o no: si es una fecha ISO la
-   formatea, y cualquier otra cosa (texto, número, JSX) pasa sin tocarse. */
-const mostrarFecha = (v) => (esFechaIso(v) ? (v.trim().length > 10 ? fmtFechaHora(v) : fmtFecha(v)) : v);
-const fechaCorta = fmtFecha;
 
 /* autoTable con las fechas en dd/mm/aa. Se cambia el texto de la celda y no
    el dato: los encabezados no se tocan y el hook propio de cada tabla, si
@@ -2589,18 +2425,6 @@ function ProveedorPickerButton({ proveedores, value, onChange, placeholder = "El
   );
 }
 
-/* ----------------------------------------------------------------------
-   REPORTES OFICIALES Y DESVIACIONES
-   ---------------------------------------------------------------------- */
-
-/** Lunes de la semana a la que pertenece una fecha. */
-function lunesDe(fecha) {
-  const d = fecha instanceof Date ? new Date(fecha) : new Date(`${fecha}T12:00:00`);
-  const dia = d.getDay();               // 0 domingo … 6 sábado
-  d.setDate(d.getDate() - ((dia + 6) % 7));
-  return d.toISOString().slice(0, 10);
-}
-
 const nh = (v) => String(v || "").trim().toLowerCase();
 
 /**
@@ -2887,8 +2711,6 @@ function rangoSemana(ini, fin) {
     ? `Del ${dd(a)} al ${dd(b)} de ${mes3(b)}`
     : `Del ${dd(a)} ${mes3(a)} al ${dd(b)} ${mes3(b)}`;
 }
-
-const numMx = (v) => (Number(v) || 0).toLocaleString("es-MX", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
 /**
  * Agrupa por GRUPO de zona (Zona Norte, Zona Sur...) y moneda, que es como
@@ -3603,8 +3425,6 @@ const ESQUEMAS_FISCALES = [
     iva: null, retIsr: null, retIvaSobreIva: null,
     nota: "Los montos se escriben uno por uno" },
 ];
-
-const r2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
 
 /**
  * Calcula el desglose a partir del subtotal. Las retenciones se devuelven
@@ -4756,193 +4576,6 @@ function parseTransaccionesWorkbook(arrayBuffer, partidas, proveedores = [], cue
 }
 
 /* ----------------------------------------------------------------------
-   SMALL UI PRIMITIVES
----------------------------------------------------------------------- */
-function Field({ label, children, style }) {
-  return (
-    <label style={{ display: "flex", flexDirection: "column", gap: 6, fontSize: 12, color: T.textDim, minWidth: 0, ...style }}>
-      <span style={{ textTransform: "uppercase", letterSpacing: "0.06em", fontSize: 10.5 }}>{label}</span>
-      {children}
-    </label>
-  );
-}
-
-const inputStyle = {
-  background: T.panelAlt,
-  border: `1px solid ${T.border}`,
-  borderRadius: 6,
-  color: T.text,
-  padding: "8px 10px",
-  fontSize: 13,
-  fontFamily: T.fontUI,
-  outline: "none",
-  width: "100%",
-  boxSizing: "border-box",
-  minWidth: 0,
-};
-
-/* ----------------------------------------------------------------------
-   CAMPO DE FECHA
----------------------------------------------------------------------- */
-
-/**
- * Acepta la fecha tecleada corta y la normaliza.
- *
- *   150926    -> 2026-09-15      (dd mm aa)
- *   15092026  -> 2026-09-15      (dd mm aaaa)
- *   1509      -> 15 de sept. del año en curso
- *   15        -> día 15 del mes y año en curso
- *   15/09/26, 15-09-2026, 15.09.26 -> lo mismo; los separadores se ignoran
- *
- * Devuelve el ISO que espera la base, "" si el campo se vació, o null si lo
- * tecleado no es una fecha real — 310926 no pasa, porque septiembre no tiene
- * 31 días, y eso hay que distinguirlo de un campo vacío.
- *
- * El año de dos dígitos se resuelve 00-79 como 2000-2079 y 80-99 como
- * 1980-1999: un contrato puede referirse a una escritura de los noventa,
- * pero no a una fecha del 2085.
- */
-function parsearFechaCorta(txt) {
-  const s = String(txt ?? "").trim();
-  if (!s) return "";
-  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;          // ya viene en ISO
-
-  const hoy = new Date();
-  let dia, mes, anio;
-
-  /* Con separadores se respetan las partes tal cual: quien escribe "15/9/26"
-     omite el cero a propósito, y al quitar los separadores quedarían cinco
-     dígitos que no encajan en ningún patrón. */
-  const conSep = /^(\d{1,2})[\/\-. ](\d{1,2})(?:[\/\-. ](\d{2,4}))?$/.exec(s);
-  const d = s.replace(/\D/g, "");
-
-  if (conSep) {
-    dia = conSep[1]; mes = conSep[2]; anio = conSep[3] || String(hoy.getFullYear());
-  }
-  else if (d.length === 8)      { dia = d.slice(0, 2); mes = d.slice(2, 4); anio = d.slice(4, 8); }
-  else if (d.length === 6) { dia = d.slice(0, 2); mes = d.slice(2, 4); anio = d.slice(4, 6); }
-  else if (d.length === 4) { dia = d.slice(0, 2); mes = d.slice(2, 4); anio = String(hoy.getFullYear()); }
-  else if (d.length === 2) { dia = d; mes = String(hoy.getMonth() + 1); anio = String(hoy.getFullYear()); }
-  else if (d.length === 1) { dia = d; mes = String(hoy.getMonth() + 1); anio = String(hoy.getFullYear()); }
-  else return null;
-
-  if (anio.length === 2) anio = (Number(anio) <= 79 ? "20" : "19") + anio;
-
-  const nd = Number(dia), nm = Number(mes), na = Number(anio);
-  if (!nd || !nm || nm > 12) return null;
-  // Se construye la fecha y se comprueba que no haya rodado de mes: el 31 de
-  // septiembre se convertiría en 1 de octubre sin que nadie se entere.
-  const f = new Date(na, nm - 1, nd);
-  if (f.getFullYear() !== na || f.getMonth() !== nm - 1 || f.getDate() !== nd) return null;
-
-  return `${anio}-${String(nm).padStart(2, "0")}-${String(nd).padStart(2, "0")}`;
-}
-
-const isoAMostrar = (iso) => {
-  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(iso || ""));
-  return m ? `${m[3]}/${m[2]}/${m[1]}` : "";
-};
-
-/**
- * El campo nativo `type="date"` obliga a teclear día, mes y año por
- * separado. Este acepta la cadena corta y deja el calendario a un clic, para
- * quien prefiera elegir.
- *
- * Mantiene el mismo contrato que el input nativo —`value` en ISO y un
- * onChange con `e.target.value` en ISO— para que los puntos de uso no
- * cambien.
- */
-function FechaInput({ value, onChange, style, disabled, ...rest }) {
-  const [texto, setTexto] = useState(() => isoAMostrar(value));
-  const [editando, setEditando] = useState(false);
-  const [malo, setMalo] = useState(false);
-  const refPicker = useRef(null);
-
-  // Mientras se teclea no se pisa lo escrito; fuera de foco manda el valor.
-  useEffect(() => { if (!editando) { setTexto(isoAMostrar(value)); setMalo(false); } }, [value, editando]);
-
-  const confirmar = () => {
-    setEditando(false);
-    const iso = parsearFechaCorta(texto);
-    if (iso === null) { setMalo(true); return; }     // se deja lo tecleado para corregir
-    setMalo(false);
-    setTexto(isoAMostrar(iso));
-    if (iso !== (value || "")) onChange?.({ target: { value: iso } });
-  };
-
-  const hayPicker = typeof HTMLInputElement !== "undefined" &&
-    typeof HTMLInputElement.prototype.showPicker === "function";
-
-  return (
-    <div style={{ position: "relative", display: "flex", alignItems: "center" }}>
-      <input
-        {...rest}
-        type="text"
-        inputMode="numeric"
-        autoComplete="off"
-        placeholder="dd/mm/aaaa"
-        disabled={disabled}
-        value={texto}
-        onChange={(e) => { setTexto(e.target.value); setEditando(true); setMalo(false); }}
-        onFocus={() => setEditando(true)}
-        onBlur={confirmar}
-        onKeyDown={(e) => {
-          if (e.key === "Enter") { e.preventDefault(); confirmar(); }
-          if (e.key === "Escape") { setEditando(false); setTexto(isoAMostrar(value)); setMalo(false); }
-        }}
-        style={{
-          ...inputStyle,
-          ...(style || {}),
-          paddingRight: hayPicker ? 30 : undefined,
-          borderColor: malo ? T.red : (style || {}).borderColor,
-          width: "100%",
-        }}
-      />
-      {hayPicker && !disabled && (
-        <>
-          <button
-            type="button"
-            title="Abrir calendario"
-            onClick={() => refPicker.current?.showPicker?.()}
-            style={{
-              position: "absolute", right: 6, background: "transparent", border: "none",
-              cursor: "pointer", padding: 2, lineHeight: 1, fontSize: 13, color: T.textFaint,
-            }}
-          >▦</button>
-          <input
-            ref={refPicker}
-            type="date"
-            value={value || ""}
-            onChange={(e) => { setMalo(false); onChange?.(e); }}
-            tabIndex={-1}
-            aria-hidden="true"
-            style={{ position: "absolute", right: 6, width: 1, height: 1, opacity: 0, pointerEvents: "none" }}
-          />
-        </>
-      )}
-    </div>
-  );
-}
-
-/* Todo type="date" de la app pasa por aquí, así que la captura corta queda
-   disponible en los 18 campos sin tocar un solo punto de uso. */
-/* Convierte lo que se pega en un campo numérico a un número limpio:
-   " $85,256.00 " → "85256.00", "USD 1,200.50" → "1200.50", "35.5 %" → "35.5",
-   "(1,234.00)" → "-1234.00" (negativo contable). La coma se toma como
-   separador de miles, como se escribe en México. Devuelve null si lo pegado
-   no es un número (así no se borra lo que había en el campo). */
-function limpiarNumeroPegado(texto) {
-  let t = String(texto ?? "").replace(/[\s\u00A0]+/g, "");
-  if (!t) return null;
-  let negativo = false;
-  if (/^\(.*\)$/.test(t)) { negativo = true; t = t.slice(1, -1); }
-  t = t.replace(/^(MXN|MXP|USD|US)?\$?/i, "").replace(/(MXN|MXP|USD|M\.N\.|%)$/i, "").replace(/\$/g, "").replace(/,/g, "");
-  if (t.startsWith("-")) { negativo = !negativo; t = t.slice(1); }
-  if (!/^\d*\.?\d+$/.test(t) && !/^\d+\.$/.test(t)) return null;
-  return (negativo ? "-" : "") + t.replace(/\.$/, "");
-}
-
-/* ----------------------------------------------------------------------
    IMPORTE CON FÓRMULAS (v3.2.2)
    En el campo Importe se puede escribir una operación básica, como en
    Excel: 1500+320.50, 12010.03*1.16, (4000-250)/2, =3*1,250. Se calcula al
@@ -5053,36 +4686,6 @@ function ImporteInput({ value, onChange, style, onBlur, onKeyDown, ...resto }) {
   );
 }
 
-function TextInput(props) {
-  if (props.type === "date") {
-    const { type, ...resto } = props;
-    return <FechaInput {...resto} />;
-  }
-  /* Campos numéricos (importes, %, tipo de cambio…): el navegador no acepta
-     pegar "$85,256.00" ni " 85256 " y deja el campo vacío. Aquí se limpia lo
-     pegado ($, comas, espacios, MXN/USD, %) y se entrega ya como número, por
-     el mismo onChange que usa cada formulario. Vale para todos los diálogos. */
-  if (props.type === "number" && props.onChange) {
-    const { onPaste, ...resto } = props;
-    return (
-      <input {...resto} style={{ ...inputStyle, ...(props.style || {}) }}
-        onPaste={(e) => {
-          onPaste?.(e);
-          if (e.defaultPrevented) return;
-          const texto = e.clipboardData?.getData("text") ?? "";
-          const limpio = limpiarNumeroPegado(texto);
-          if (limpio === null || limpio === texto) return; // número normal: que lo pegue el navegador
-          e.preventDefault();
-          const input = e.currentTarget;
-          // Se fija el valor en el campo y se avisa a React como si se hubiera tecleado.
-          const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set;
-          setter.call(input, limpio);
-          input.dispatchEvent(new Event("input", { bubbles: true }));
-        }} />
-    );
-  }
-  return <input {...props} style={{ ...inputStyle, ...(props.style || {}) }} />;
-}
 /* Selector de categoría con filtro al teclear. Un <select> nativo con casi
    cien opciones obliga a recorrerlas con la vista; aquí se escribe parte del
    nombre y quedan solo las que coinciden. Escribir el nombre de un rubro
@@ -5257,36 +4860,6 @@ function CategoriaCombo({ value, onChange, grupos }) {
   );
 }
 
-function Select(props) {
-  return <select {...props} style={{ ...inputStyle, ...(props.style || {}) }} />;
-}
-
-function Button({ children, variant = "primary", style, ...rest }) {
-  const styles = {
-    primary: { background: T.accent, color: T.onAccent, border: `1px solid ${T.accent}` },
-    ghost: { background: "transparent", color: T.textDim, border: `1px solid ${T.border}` },
-    danger: { background: "transparent", color: T.red, border: `1px solid ${T.red}44` },
-  };
-  return (
-    <button
-      {...rest}
-      style={{
-        ...styles[variant],
-        borderRadius: 6,
-        padding: "8px 14px",
-        fontSize: 12.5,
-        fontWeight: 600,
-        cursor: "pointer",
-        fontFamily: T.fontUI,
-        letterSpacing: "0.01em",
-        ...style,
-      }}
-    >
-      {children}
-    </button>
-  );
-}
-
 // Botón compacto de solo ícono, para filas de tabla con varias acciones donde
 // el texto completo ("Editar"/"Duplicar"/"Eliminar") ya no cabe bien.
 /* Clic en la fila = editar (v3.13.0), lo mismo que el lápiz. Se ignora si el
@@ -5304,42 +4877,6 @@ function clicFila(abrir) {
     if (sel && String(sel).length) return;
     abrir();
   };
-}
-
-function IconButton({ icon, label, tone = T.textDim, ...rest }) {
-  return (
-    <button
-      {...rest}
-      title={label}
-      aria-label={label}
-      style={{
-        width: 28, height: 28, borderRadius: 6, cursor: "pointer",
-        background: "transparent", border: `1px solid ${tone}55`, color: tone,
-        fontSize: 13, display: "flex", alignItems: "center", justifyContent: "center", padding: 0,
-        flexShrink: 0,
-      }}
-    >
-      {icon}
-    </button>
-  );
-}
-
-function Pill({ children, tone = "dim" }) {
-  const tones = {
-    dim: { color: T.textDim, background: T.panelAlt, border: `1px solid ${T.border}` },
-    accent: { color: T.accentDim, background: T.accentBg, border: `1px solid ${T.accent}55` },
-    amber: { color: T.amberDim, background: `${T.amber}1A`, border: `1px solid ${T.amberDim}` },
-    teal: { color: T.teal, background: `${T.teal}1A`, border: `1px solid ${T.teal}55` },
-    red: { color: T.red, background: `${T.red}1A`, border: `1px solid ${T.red}55` },
-  };
-  return (
-    <span style={{
-      ...tones[tone], padding: "2px 8px", borderRadius: 999, fontSize: 10.5,
-      fontFamily: T.fontMono, letterSpacing: "0.02em", whiteSpace: "nowrap",
-    }}>
-      {children}
-    </span>
-  );
 }
 
 /* Industrial gauge — the signature element */
@@ -6779,66 +6316,6 @@ function ChartTooltip({ active, payload, label }) {
   );
 }
 
-function KpiCard({ label, value, accent = T.text }) {
-  return (
-    <div style={{ ...panelStyle, padding: "14px 20px", minWidth: 160 }}>
-      <div style={{ fontSize: 10.5, color: T.textDim, textTransform: "uppercase", letterSpacing: "0.06em" }}>{label}</div>
-      <div style={{ fontSize: 21, fontFamily: T.fontMono, color: accent, marginTop: 4, fontWeight: 600 }}>{value}</div>
-    </div>
-  );
-}
-
-function Panel({ title, subtitle, children, right }) {
-  return (
-    <div style={panelStyle}>
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: 14 }}>
-        <div>
-          <div style={{ fontSize: 13, fontWeight: 700, color: T.text }}>{title}</div>
-          {subtitle && <div style={{ fontSize: 11, color: T.textFaint, marginTop: 2 }}>{subtitle}</div>}
-        </div>
-        {right}
-      </div>
-      {children}
-    </div>
-  );
-}
-
-// Barra de avisos fija en la parte inferior del navegador — se queda visible
-// aunque se haga scroll. `avisos` = [{ tone, texto }].
-function AvisosFlotantes({ avisos }) {
-  const activos = avisos.filter((a) => a.texto);
-  if (!activos.length) return null;
-  const toneColor = { amber: T.amberDim, red: T.red, accent: T.accent, teal: T.teal };
-  return (
-    <div style={{
-      position: "fixed", bottom: 0, left: 0, right: 0, zIndex: 900,
-      background: T.panel, borderTop: `3px solid ${toneColor[activos[0].tone] || T.amberDim}`,
-      boxShadow: "0 -6px 18px rgba(35,42,49,0.14)", padding: "10px 20px",
-      display: "flex", flexDirection: "column", gap: 4, maxHeight: 140, overflowY: "auto",
-    }}>
-      {activos.map((a, i) => (
-        <div key={i} style={{ fontSize: 11.5, color: toneColor[a.tone] || T.amberDim }}>
-          {a.texto}
-        </div>
-      ))}
-    </div>
-  );
-}
-
-// Leyenda de auditoría ("Creado por X · Editado por Y") para modales de edición.
-// No muestra nada si el registro es nuevo, o si no hay datos de autoría aún
-// (registros capturados antes de activar usuarios).
-// Formatea un timestamp de Supabase (ISO) a algo legible en es-MX.
-function formatFechaHora(iso) {
-  return fmtFechaHora(iso);
-}
-
-// Versión corta (sin año, sin "p.m." completo) para celdas angostas donde el
-// formato completo se encima con la columna de al lado.
-function formatFechaCorta(iso) {
-  return fmtFechaHora(iso);
-}
-
 function AutoriaCaption({ record, perfilesApi }) {
   if (!record?.id) return null;
   const nombreDe = (uid) => perfilesApi.rows.find((p) => p.id === uid)?.nombre || null;
@@ -6855,54 +6332,6 @@ function AutoriaCaption({ record, perfilesApi }) {
   );
 }
 
-// Como useState, pero respaldado en sessionStorage — sobrevive cambios de
-// pestaña/vista mientras la sesión del navegador siga abierta (se pierde al
-// cerrar la pestaña o el navegador, a propósito).
-function useSessionState(key, defaultValue) {
-  const [value, setValue] = useState(() => {
-    try {
-      const raw = sessionStorage.getItem(key);
-      return raw !== null ? JSON.parse(raw) : defaultValue;
-    } catch {
-      return defaultValue;
-    }
-  });
-  useEffect(() => {
-    try { sessionStorage.setItem(key, JSON.stringify(value)); } catch {}
-  }, [key, value]);
-  return [value, setValue];
-}
-
-/**
- * Como useSessionState, pero en localStorage: sobrevive a cerrar la pestaña.
- *
- * Se reserva para PREFERENCIAS DE TRABAJO —agrupamientos, orden de columnas—
- * no para filtros. Un filtro persistido es peligroso: la app abriría mostrando
- * el periodo que quedó de la última vez y esa cifra se leería como si fuera la
- * actual. El acomodo visual, en cambio, no cambia lo que los números dicen.
- *
- * `sanear` limpia lo guardado antes de usarlo. Hace falta porque una
- * preferencia apunta a campos POR NOMBRE, y los campos cambian: al retirar
- * `es_recurrente` cualquier orden guardado que lo usara habría quedado
- * apuntando al vacío.
- */
-function usePrefState(key, defaultValue, sanear) {
-  const [value, setValue] = useState(() => {
-    try {
-      const raw = localStorage.getItem(key);
-      if (raw === null) return defaultValue;
-      const guardado = JSON.parse(raw);
-      return sanear ? sanear(guardado, defaultValue) : guardado;
-    } catch {
-      return defaultValue;
-    }
-  });
-  useEffect(() => {
-    try { localStorage.setItem(key, JSON.stringify(value)); } catch {}
-  }, [key, value]);
-  return [value, setValue];
-}
-
 /** Descarta niveles de agrupamiento cuyo campo ya no existe en el catálogo. */
 const sanearGroupBys = (opciones) => (guardado, porDefecto) => {
   if (!Array.isArray(guardado)) return porDefecto;
@@ -6917,82 +6346,6 @@ const sanearSort = (claves) => (guardado, porDefecto) => {
   return guardado;
 };
 
-// Igual que useSessionState, pero para un Set (ej. filas colapsadas) — un Set
-// no se guarda directo como JSON, así que se convierte a/desde arreglo por dentro.
-function useSessionSetState(key, defaultArray = []) {
-  const [arr, setArr] = useSessionState(key, defaultArray);
-  const set = new Set(arr);
-  const setSet = (next) => {
-    setArr((prevArr) => {
-      const prevSet = new Set(prevArr);
-      const nextSet = typeof next === "function" ? next(prevSet) : next;
-      return [...nextSet];
-    });
-  };
-  return [set, setSet];
-}
-
-function EmptyState({ title, body }) {
-  return (
-    <div style={{ ...panelStyle, textAlign: "center", padding: "48px 24px" }}>
-      <div style={{ fontSize: 14, fontWeight: 700, color: T.text, marginBottom: 6 }}>{title}</div>
-      <div style={{ fontSize: 12.5, color: T.textDim, maxWidth: 420, margin: "0 auto" }}>{body}</div>
-    </div>
-  );
-}
-
-// Recuerda qué columnas están ocultas (por tabla, via localStorage).
-function useColumnVisibility(storageKey, columns) {
-  const [hidden, setHidden] = useState(() => {
-    try { return new Set(JSON.parse(localStorage.getItem(storageKey) || "[]")); } catch { return new Set(); }
-  });
-  const toggle = (key) => {
-    setHidden((h) => {
-      const next = new Set(h);
-      next.has(key) ? next.delete(key) : next.add(key);
-      try { localStorage.setItem(storageKey, JSON.stringify([...next])); } catch {}
-      return next;
-    });
-  };
-  const showAll = () => {
-    setHidden(new Set());
-    try { localStorage.setItem(storageKey, JSON.stringify([])); } catch {}
-  };
-  const visible = columns.filter((c) => !hidden.has(c.key));
-  return { visible, hidden, toggle, showAll };
-}
-
-/**
- * Cierra algo (un dropdown, un popup) al hacer clic fuera de `ref`.
- *
- * Estaba repetida, idéntica, en ColumnVisibilityControl, GroupByControl y
- * MultiSelect — los tres popups siguen el mismo patrón: abren con estado
- * local y se cierran al hacer clic afuera.
- *
- * Deps vacías a propósito, igual que el original: `ref` (de useRef) y
- * `onOutside` (normalmente `() => setOpen(false)`, con `setOpen` estable)
- * no necesitan volver a suscribir el listener en cada render.
- */
-function useClickOutside(ref, onOutside) {
-  useEffect(() => {
-    const onClickFuera = (e) => { if (ref.current && !ref.current.contains(e.target)) onOutside(); };
-    document.addEventListener("mousedown", onClickFuera);
-    return () => document.removeEventListener("mousedown", onClickFuera);
-  }, []);
-}
-
-/**
- * Agrega o quita `key` de un Set, sin mutar el original. El patrón "expandir
- * o contraer" (grupos, filas seleccionadas) se repetía igual cinco veces con
- * distinto nombre de variable; cada llamador sigue siendo dueño de a qué
- * setState se lo pasa.
- */
-const alternarEnSet = (prev, key) => {
-  const next = new Set(prev);
-  next.has(key) ? next.delete(key) : next.add(key);
-  return next;
-};
-
 /**
  * Elimina una cuenta bancaria, con confirmación. Repetida idéntica en
  * ProveedorPickerButton y ProveedoresPanel — ambos reciben `cuentasApi`
@@ -7001,66 +6354,6 @@ const alternarEnSet = (prev, key) => {
 function eliminarCuentaBancaria(cuentasApi, id) {
   if (!confirm("¿Eliminar esta cuenta bancaria? Esto no se puede deshacer.")) return;
   cuentasApi.remove(id).catch((err) => alert("No se pudo eliminar la cuenta: " + (err.message || err)));
-}
-
-/* Hacia dónde abrir un menú desplegable para que quepa en la ventana. Por
-   omisión se alinea al borde derecho del botón; si así se saldría por la
-   izquierda (botón cerca del borde izquierdo), se alinea al izquierdo. */
-function anclaMenu(el, ancho = 260) {
-  if (!el) return { right: 0 };
-  const r = el.getBoundingClientRect();
-  return r.right - ancho < 8 ? { left: 0 } : { right: 0 };
-}
-
-// Botón "Columnas" con un panel de checkboxes para mostrar/ocultar cada una.
-function ColumnVisibilityControl({ columns, hidden, onToggle, onShowAll, etiqueta = "Columnas" }) {
-  const [open, setOpen] = useState(false);
-  const ref = useRef(null);
-  useClickOutside(ref, () => setOpen(false));
-  const ocultas = columns.filter((c) => hidden.has(c.key)).length;
-  const [ancla, setAncla] = useState({ right: 0 });
-
-  return (
-    <div ref={ref} style={{ position: "relative" }}>
-      <Button variant={ocultas ? "primary" : "ghost"} onClick={() => { setAncla(anclaMenu(ref.current)); setOpen((o) => !o); }}>
-        {etiqueta}{ocultas ? ` (${columns.length - ocultas}/${columns.length})` : ""}
-      </Button>
-      {open && (
-        <div style={{
-          position: "absolute", top: "calc(100% + 6px)", ...ancla, zIndex: 50,
-          background: T.panel, border: `1px solid ${T.border}`, borderRadius: 8,
-          padding: 14, minWidth: 220, maxHeight: 360, overflowY: "auto",
-          boxShadow: "0 8px 24px rgba(35,42,49,0.14)",
-        }}>
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
-            <span style={{ fontSize: 12, fontWeight: 600, color: T.text }}>{etiqueta === "Columnas" ? "Columnas visibles" : etiqueta}</span>
-            {ocultas > 0 && (
-              <button
-                type="button"
-                onClick={onShowAll}
-                style={{ background: "none", border: "none", color: T.accent, fontSize: 11, cursor: "pointer", padding: 0 }}
-              >
-                Mostrar todas
-              </button>
-            )}
-          </div>
-          {columns.map((c) => (
-            <label key={c.key} style={{ display: "flex", alignItems: "center", gap: 8, padding: "4px 0", fontSize: 12.5, color: T.text, cursor: "pointer" }}>
-              {/* Las columnas fijas se muestran marcadas y deshabilitadas: se ve
-                  que están, y se ve que no son opcionales. */}
-              <input type="checkbox" checked={!hidden.has(c.key)} disabled={c.fija} onChange={() => onToggle(c.key)} />
-              {/* Las columnas de la tabla usan `label` y las de exportación `header`.
-                  Se aceptan ambos: al leer solo uno, el otro juego de columnas
-                  salía con las casillas en blanco, sin nombre. */}
-              <span style={{ color: c.fija ? T.textFaint : T.text }}>
-                {c.label || c.header || c.key}{c.fija ? " (siempre)" : ""}
-              </span>
-            </label>
-          ))}
-        </div>
-      )}
-    </div>
-  );
 }
 
 // Panel desplegable de agrupamiento estilo Airtable: botón "Agrupar por" que abre
@@ -7158,51 +6451,6 @@ function GroupByControl({ options, value, onChange, maxLevels = 3, groupedTree, 
 }
 
 
-// Selector de casillas múltiples genérico — se usa tanto para Mes como para Año.
-// `opciones` = lista de valores disponibles; `todosLabel` = texto cuando no hay
-// nada seleccionado (equivale a "todos").
-function MultiSelect({ opciones, seleccionados, onChange, todosLabel, unidadLabel = "" }) {
-  const [open, setOpen] = useState(false);
-  const ref = useRef(null);
-  useClickOutside(ref, () => setOpen(false));
-
-  const label = seleccionados.length === 0 ? todosLabel : seleccionados.length === 1 ? String(seleccionados[0]) : `${seleccionados.length}${unidadLabel}`;
-  const toggleValor = (v) => onChange(seleccionados.includes(v) ? seleccionados.filter((x) => x !== v) : [...seleccionados, v]);
-  const [ancla, setAncla] = useState({ right: 0 });
-
-  return (
-    <div ref={ref} style={{ position: "relative" }}>
-      <button
-        type="button"
-        onClick={() => { setAncla(anclaMenu(ref.current)); setOpen((o) => !o); }}
-        style={{ ...inputStyle, display: "inline-flex", alignItems: "center", gap: 8, width: 150, justifyContent: "space-between", cursor: "pointer" }}
-      >
-        <span>{label}</span>
-        <span style={{ fontSize: 10, color: T.textFaint }}>{open ? "▴" : "▾"}</span>
-      </button>
-      {open && (
-        <div style={{
-          position: "absolute", top: "calc(100% + 6px)", ...ancla, zIndex: 50,
-          background: T.panel, border: `1px solid ${T.border}`, borderRadius: 8,
-          padding: 10, minWidth: 190, boxShadow: "0 8px 24px rgba(35,42,49,0.14)",
-        }}>
-          <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12, color: T.text, padding: "5px 4px", cursor: "pointer", borderBottom: `1px solid ${T.borderSoft}`, marginBottom: 4, paddingBottom: 8 }}>
-            <input type="checkbox" checked={seleccionados.length === 0} onChange={() => onChange([])} />
-            {todosLabel}
-          </label>
-          {opciones.map((v) => (
-            <label key={v} style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12, color: T.text, padding: "5px 4px", cursor: "pointer" }}>
-              <input type="checkbox" checked={seleccionados.includes(v)} onChange={() => toggleValor(v)} />
-              {v}
-            </label>
-          ))}
-          <Button variant="ghost" onClick={() => setOpen(false)} style={{ width: "100%", marginTop: 8 }}>Cerrar</Button>
-        </div>
-      )}
-    </div>
-  );
-}
-
 function MesMultiSelect({ mesesDisponibles, seleccionados, onChange }) {
   return <MultiSelect opciones={mesesDisponibles} seleccionados={seleccionados} onChange={onChange} todosLabel="Todos los meses" unidadLabel=" meses" />;
 }
@@ -7212,188 +6460,6 @@ function AnioMultiSelect({ aniosDisponibles, seleccionados, onChange }) {
 }
 
 
-
-/* Con una ventana abierta sobre otra (p. ej. una confirmación encima de la
-   edición masiva), Escape cierra solo la de arriba, no las dos. */
-const pilaModales = [];
-function Modal({ title, subtitle, onClose, children, width = 720, zIndex = 1000, cerrarAlHacerClicFuera = true }) {
-  // onClose cambia en cada render de quien abre la ventana; se lee de un ref
-  // para que la ventana entre a la pila UNA vez y no se reacomode encima de
-  // otra que se abrió después.
-  const onCloseRef = useRef(onClose);
-  onCloseRef.current = onClose;
-  useEffect(() => {
-    const marca = {};
-    pilaModales.push(marca);
-    const onKey = (e) => { if (e.key === "Escape" && pilaModales[pilaModales.length - 1] === marca) onCloseRef.current(); };
-    window.addEventListener("keydown", onKey);
-    return () => {
-      window.removeEventListener("keydown", onKey);
-      const i = pilaModales.indexOf(marca);
-      if (i >= 0) pilaModales.splice(i, 1);
-    };
-  }, []);
-
-  return (
-    <div
-      role="dialog"
-      /* Los modales no van en portal: uno abierto desde una celda vive
-         dentro de la fila en el DOM, y su clic no debe abrir la edición. */
-      data-sin-clic-fila=""
-      style={{
-        position: "fixed", inset: 0, background: "rgba(6,9,10,0.72)", zIndex,
-        display: "flex", alignItems: "flex-start", justifyContent: "center", padding: "48px 20px", overflowY: "auto",
-      }}
-      // Un clic fuera del diálogo lo cierra por defecto — cómodo para
-      // selectores y vistas previas. Pero en un formulario con datos
-      // capturados (una transacción, una partida a medio llenar), ese mismo
-      // descuido borra el trabajo sin avisar. `cerrarAlHacerClicFuera={false}`
-      // apaga esto: solo la ✕ o el botón Cancelar del propio formulario
-      // pueden cerrarlo, que son acciones deliberadas.
-      onClick={cerrarAlHacerClicFuera ? onClose : undefined}
-    >
-      <div
-        style={{ ...panelStyle, width: "100%", maxWidth: width, position: "relative" }}
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: 14 }}>
-          <div>
-            <div style={{ fontSize: 14, fontWeight: 700, color: T.text }}>{title}</div>
-            {subtitle && <div style={{ fontSize: 11, color: T.textFaint, marginTop: 2 }}>{subtitle}</div>}
-          </div>
-          <button
-            onClick={onClose}
-            aria-label="Cerrar"
-            style={{ background: "transparent", border: `1px solid ${T.border}`, borderRadius: 6, color: T.textDim, cursor: "pointer", width: 28, height: 28, fontSize: 14, lineHeight: 1 }}
-          >
-            ✕
-          </button>
-        </div>
-        {children}
-      </div>
-    </div>
-  );
-}
-
-const panelStyle = { background: T.panel, border: `1px solid ${T.border}`, borderRadius: 10, padding: 18 };
-
-// Sortable table header + generic multi-type comparator (used by Partidas & Transacciones tables)
-// Recuerda el ancho de cada columna (por tabla, via localStorage) y expone el
-// manejador para arrastrar el borde derecho de un encabezado y redimensionarlo.
-function useColumnWidths(storageKey, defaultWidth = 160) {
-  const [widths, setWidths] = useState(() => {
-    try { return JSON.parse(localStorage.getItem(storageKey) || "{}"); } catch { return {}; }
-  });
-  const getWidth = (key) => widths[key] || defaultWidth;
-  const startResize = (key, e) => {
-    e.preventDefault();
-    e.stopPropagation();
-    const startX = e.clientX;
-    const startWidth = getWidth(key);
-    const onMove = (ev) => {
-      const next = Math.max(70, startWidth + (ev.clientX - startX));
-      setWidths((w) => ({ ...w, [key]: next }));
-    };
-    const onUp = () => {
-      document.removeEventListener("mousemove", onMove);
-      document.removeEventListener("mouseup", onUp);
-      setWidths((w) => {
-        try { localStorage.setItem(storageKey, JSON.stringify(w)); } catch {}
-        return w;
-      });
-    };
-    document.addEventListener("mousemove", onMove);
-    document.addEventListener("mouseup", onUp);
-  };
-  return { getWidth, startResize };
-}
-
-// Recuerda el ORDEN de las columnas (por tabla, via localStorage) y reordena la
-// lista de columnas visibles según esa preferencia. Las columnas nuevas — las
-// que aún no existían cuando se guardó la preferencia — se insertan en su lugar
-// natural (justo después de la que las precede en la definición), no al final:
-// si se agregaran al final, una columna nueva aparecería escondida al extremo
-// derecho de la tabla y parecería que no se agregó.
-function useColumnOrder(storageKey, columns) {
-  const [order, setOrder] = useState(() => {
-    try { return JSON.parse(localStorage.getItem(storageKey) || "[]"); } catch { return []; }
-  });
-  const byKey = new Map(columns.map((c) => [c.key, c]));
-  const ordered = order.filter((k) => byKey.has(k)).map((k) => byKey.get(k));
-  columns.forEach((c, i) => {
-    if (order.includes(c.key)) return;
-    const previa = columns.slice(0, i).reverse().find((x) => ordered.some((o) => o.key === x.key));
-    const at = previa ? ordered.findIndex((o) => o.key === previa.key) + 1 : ordered.length;
-    ordered.splice(at, 0, c);
-  });
-
-  const moveColumn = (draggedKey, targetKey) => {
-    if (draggedKey === targetKey) return;
-    const keys = ordered.map((c) => c.key);
-    const from = keys.indexOf(draggedKey);
-    const to = keys.indexOf(targetKey);
-    if (from === -1 || to === -1) return;
-    const next = [...keys];
-    next.splice(from, 1);
-    next.splice(to, 0, draggedKey);
-    setOrder(next);
-    try { localStorage.setItem(storageKey, JSON.stringify(next)); } catch {}
-  };
-
-  return { ordered, moveColumn };
-}
-
-// Suma un campo de dinero sobre una lista de filas, separado por moneda (para
-// no mezclar pesos con dólares) — para mostrarlo en el encabezado de la columna.
-function sumaPorMoneda(rows, montoKey, monedaKey = "moneda") {
-  const totals = {};
-  rows.forEach((r) => {
-    /* Normalizada: un "usd", "Dólares" o "MXN" capturado así abría una
-       línea aparte SIN etiqueta, que no se sabía de qué moneda era. */
-    const crudo = String(r[monedaKey] || "MXP").trim().toUpperCase();
-    const m = crudo === "USD" || crudo === "US$" || crudo.startsWith("DOL") || crudo.startsWith("DÓL") ? "USD" : "MXP";
-    const v = Number(r[montoKey]) || 0;
-    if (!v) return;
-    totals[m] = (totals[m] || 0) + v;
-  });
-  // Una línea por moneda, siempre con su código: pesos primero.
-  return Object.entries(totals).sort(([a], [b]) => (a === "MXP" ? -1 : b === "MXP" ? 1 : a.localeCompare(b)))
-    .map(([m, v]) => `${money(v, "MXP")} ${m}`);
-}
-
-function SortableTh({ label, sortKey, sort, setSort, width, onResizeStart, onDragStart, onDragOver, onDrop, sumLabel, title, alinear }) {
-  const active = sort.key === sortKey;
-  return (
-    <th
-      title={title}
-      draggable={!!onDragStart}
-      onDragStart={onDragStart}
-      onDragOver={onDragOver}
-      onDrop={onDrop}
-      style={{ ...thStyle, position: "relative", cursor: "pointer", userSelect: "none", width, color: active ? T.accent : thStyle.color,
-               ...(alinear ? { textAlign: alinear } : {}) }}
-      onClick={() => setSort((s) => (s.key === sortKey ? { key: sortKey, dir: s.dir === "asc" ? "desc" : "asc" } : { key: sortKey, dir: "asc" }))}
-    >
-      <div>{label}{active ? (sort.dir === "asc" ? " ▲" : " ▼") : ""}</div>
-      {sumLabel && sumLabel.length > 0 && (
-        /* Antes 9.5 px: no se leía. Ahora del tamaño del texto de la tabla. */
-        <div style={{ fontSize: 12, fontWeight: 700, textTransform: "none", letterSpacing: "normal", color: T.teal,
-                      fontFamily: T.fontMono, marginTop: 4, lineHeight: 1.35 }}
-             title="Suma de lo que se ve con los filtros actuales, por moneda">
-          {sumLabel.map((linea, i) => <div key={i} style={{ whiteSpace: "nowrap" }}>Σ {linea}</div>)}
-        </div>
-      )}
-      {onResizeStart && (
-        <span
-          draggable={false}
-          onMouseDown={(e) => onResizeStart(e)}
-          onClick={(e) => e.stopPropagation()}
-          style={{ position: "absolute", right: -3, top: 0, bottom: 0, width: 7, cursor: "col-resize", zIndex: 2 }}
-        />
-      )}
-    </th>
-  );
-}
 
 function sortRows(rows, sort, extractors = {}) {
   if (!sort.key) return rows;
@@ -7684,95 +6750,7 @@ function resumenImportePorMoneda(filas) {
   );
 }
 
-/* Todas las filas que caen bajo un nodo del árbol de grupos. */
-function filasDeNodo(node) {
-  return node.type === "rows" ? node.rows : node.entries.flatMap((e) => filasDeNodo(e.child));
-}
-
-/* ----------------------------------------------------------------------
-   PAGINACIÓN
-   La paginación es solo de PANTALLA: filtros, totales, selección "todas",
-   exportaciones y reportes siguen trabajando sobre la lista completa.
-   Con agrupamiento se paginan los grupos de primer nivel, nunca se parte un
-   grupo: su subtotal sería de media página y mentiría.
----------------------------------------------------------------------- */
-const OPCIONES_POR_PAGINA = [25, 50, 100, 250, 0]; // 0 = Todos
-function usePaginacion(clave, filas = [], { agrupado = null, reinicio = null, porDefecto = 50 } = {}) {
-  const [porPagina, setPorPagina] = usePrefState(`pref-paginacion-${clave}`, porDefecto,
-    (g, d) => (OPCIONES_POR_PAGINA.includes(g) ? g : d));
-  const [pagina, setPagina] = useState(1);
-  // Cambiar filtros u orden regresa a la página 1; editar una fila no.
-  const firma = JSON.stringify(reinicio);
-  useEffect(() => { setPagina(1); }, [firma]);
-  const porGrupos = !!(agrupado && agrupado.type !== "rows" && Array.isArray(agrupado.entries));
-  const total = porGrupos ? agrupado.entries.length : filas.length;
-  const nPaginas = porPagina ? Math.max(1, Math.ceil(total / porPagina)) : 1;
-  const actual = Math.min(Math.max(1, pagina), nPaginas);
-  const ini = porPagina ? (actual - 1) * porPagina : 0;
-  const fin = porPagina ? Math.min(total, ini + porPagina) : total;
-  return {
-    filas: porGrupos ? filas : filas.slice(ini, fin),
-    agrupado: porGrupos ? { ...agrupado, entries: agrupado.entries.slice(ini, fin) } : agrupado,
-    // Filas antes de esta página: para que la numeración (#) siga corrida.
-    offset: porGrupos ? agrupado.entries.slice(0, ini).reduce((a, e) => a + filasDeNodo(e.child).length, 0) : ini,
-    pagina: actual, nPaginas, total, ini, fin, porPagina, porGrupos, totalFilas: filas.length,
-    irA: (n) => setPagina(Math.min(Math.max(1, n), nPaginas)),
-    cambiarPorPagina: (n) => { setPorPagina(n); setPagina(1); },
-  };
-}
-
-function Paginador({ pag, etiqueta = "registros" }) {
-  const ref = useRef(null);
-  if (!pag || pag.total <= OPCIONES_POR_PAGINA[0]) return null;
-  const n = (x) => Number(x).toLocaleString("es-MX");
-  const ir = (destino) => {
-    pag.irA(destino);
-    // Si el inicio de la tabla quedó arriba de la vista, se regresa a él.
-    requestAnimationFrame(() => {
-      const caja = ref.current?.closest("table")?.parentElement || ref.current?.parentElement?.parentElement;
-      if (caja && caja.getBoundingClientRect().top < 0) caja.scrollIntoView({ block: "start", behavior: "smooth" });
-    });
-  };
-  const boton = (txt, destino, apagado, titulo) => (
-    <button type="button" onClick={() => ir(destino)} disabled={apagado} title={titulo}
-      style={{
-        border: `1px solid ${T.border}`, background: apagado ? "transparent" : T.panel,
-        color: apagado ? T.textFaint : T.text, borderRadius: 6, padding: "4px 10px",
-        fontSize: 13, lineHeight: 1.2, fontFamily: T.fontUI, cursor: apagado ? "default" : "pointer",
-      }}>{txt}</button>
-  );
-  const unidad = pag.porGrupos ? "grupos" : etiqueta;
-  return (
-    <div ref={ref} style={{
-      position: "sticky", left: 0, display: "flex", justifyContent: "space-between", alignItems: "center",
-      gap: 12, flexWrap: "wrap", paddingTop: 12, fontSize: 12, color: T.textDim, fontFamily: T.fontUI,
-    }}>
-      <span>
-        {pag.porPagina && pag.nPaginas > 1
-          ? <>Mostrando <b style={{ color: T.text }}>{n(pag.ini + 1)}–{n(pag.fin)}</b> de {n(pag.total)} {unidad}</>
-          : <>{n(pag.total)} {unidad}</>}
-        {pag.porGrupos && <> · {n(pag.totalFilas)} {etiqueta}</>}
-      </span>
-      <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-        <span>{pag.porGrupos ? "Grupos por página" : "Por página"}</span>
-        <select value={pag.porPagina} onChange={(e) => pag.cambiarPorPagina(Number(e.target.value))}
-          style={{ ...inputStyle, width: "auto", padding: "4px 6px", fontSize: 12.5 }}>
-          {OPCIONES_POR_PAGINA.map((o) => <option key={o} value={o}>{o || "Todos"}</option>)}
-        </select>
-        {pag.nPaginas > 1 && (<>
-          <span style={{ width: 6 }} />
-          {boton("«", 1, pag.pagina === 1, "Primera página")}
-          {boton("‹", pag.pagina - 1, pag.pagina === 1, "Página anterior")}
-          <span style={{ minWidth: 104, textAlign: "center" }}>Página <b style={{ color: T.text }}>{pag.pagina}</b> de {pag.nPaginas}</span>
-          {boton("›", pag.pagina + 1, pag.pagina === pag.nPaginas, "Página siguiente")}
-          {boton("»", pag.nPaginas, pag.pagina === pag.nPaginas, "Última página")}
-        </>)}
-      </div>
-    </div>
-  );
-}
-
-/* Suma por moneda, para que un grupo nunca junte pesos y dólares en una cifra. */
+ /* Suma por moneda, para que un grupo nunca junte pesos y dólares en una cifra. */
 function sumaGrupoPorMoneda(filas, campo) {
   const r = {};
   filas.forEach((x) => { const m = monedaNorm(x.moneda); r[m] = (r[m] || 0) + (Number(x[campo]) || 0); });
@@ -7937,13 +6915,6 @@ function buildGroupedTrs(node, path, collapsed, toggleGroup, colSpan, depth, ren
   });
   return out;
 }
-
-/* v3.40.1: "separate" con espaciado 0 se ve igual que "collapse" con las líneas
-   que usamos (solo inferiores), pero permite redondear las esquinas de los
-   encabezados de grupo; con "collapse" el navegador ignora border-radius. */
-const tableStyle = { width: "100%", borderCollapse: "separate", borderSpacing: 0, fontSize: 12.5 };
-const thStyle = { textAlign: "left", padding: "8px 10px", color: T.textFaint, fontSize: 10.5, textTransform: "uppercase", letterSpacing: "0.05em", borderBottom: `1px solid ${T.border}`, overflowWrap: "break-word", wordBreak: "break-word" };
-const tdStyle = { padding: "9px 10px", borderBottom: `1px solid ${T.borderSoft}`, color: T.text, overflowWrap: "break-word", wordBreak: "break-word" };
 
 /* ----------------------------------------------------------------------
    REVISIÓN DE COMPRAS (Aspel SAE) — TEMPORAL

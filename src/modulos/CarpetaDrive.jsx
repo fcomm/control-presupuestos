@@ -169,7 +169,10 @@ function parecido(a, b) {
   let c = 0; A.forEach((w) => { if (B.has(w)) c++; });
   return c / Math.min(A.size, B.size);
 }
-const fechaDeCarpeta = (ddmmaa) => (/^\d{6}$/.test(ddmmaa) ? `20${ddmmaa.slice(4, 6)}-${ddmmaa.slice(2, 4)}-${ddmmaa.slice(0, 2)}` : null);
+const fechaDeCarpeta = (nombre) => {
+  const m = String(nombre || "").match(/^\s*(\d{2})(\d{2})(\d{2})/);
+  return m ? `20${m[3]}-${m[2]}-${m[1]}` : null;
+};
 
 function cruzar({ entradas, ligadas, transacciones, proveedores, gruposZona }) {
   const txLigadas = new Set(ligadas.map((l) => l.transaccion_id));
@@ -227,7 +230,11 @@ export function EscaneoDrivePanel({ unidad, transacciones = [], proveedores = []
     setError(""); setFilas(null); setLigando(null);
     try {
       setAvance("Leyendo los meses…");
-      const { meses } = await invocarDrive({ accion: "meses", unidad });
+      const { meses, raiz, en_raiz } = await invocarDrive({ accion: "meses", unidad });
+      if (!meses.length) {
+        throw new Error(`En "${raiz || "la raíz"}" no encontré carpetas de mes con el formato MM-MES (p. ej. 12-DIC)` +
+          (en_raiz?.length ? `. Lo que hay ahí: ${en_raiz.join(", ")}.` : ": la carpeta se ve vacía para la cuenta conectada (¿está compartida con ella?)."));
+      }
       const entradas = []; let ligadas = [];
       for (const [i, m] of meses.entries()) {
         setAvance(`Escaneando ${m.nombre}${m.anio !== 2026 ? " " + m.anio : ""} (${i + 1} de ${meses.length})…`);

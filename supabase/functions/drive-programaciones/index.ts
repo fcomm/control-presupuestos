@@ -1,6 +1,6 @@
 // drive-programaciones: crea y llena en Google Drive la carpeta de una
 // transacción dentro de "Programaciones de Pago <compañía>":
-//   raíz / [AAAA desde 2027] / MM-MES / DDMMAA / Región / 00000-PROVEEDOR / Concepto
+//   raíz / [AAAA desde 2027] / MM - MES / DDMMAA / Región / 00000-PROVEEDOR / Concepto
 // y copia ahí sus archivos (factura, XML, soportes, cotización, comprobante y
 // los de su Solicitud). También liga una carpeta que alguien creó a mano.
 //
@@ -96,8 +96,16 @@ async function crearCarpeta(unidad: string, padre: string, nombre: string) {
     body: JSON.stringify({ name: nombre, mimeType: FOLDER, parents: [padre] }),
   });
 }
+/* Comparación tolerante de nombres: "12 - DIC" = "12-DIC" = "12-Dic"; "3181- GUSTAVO" = "03181-GUSTAVO".
+   Así se reutiliza la carpeta que ya existe aunque la hayan escrito con otros espacios. */
+const normNombre = (s: string) => String(s || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "")
+  .toUpperCase().replace(/^\s*0*(\d)/, "$1").replace(/[\s\-_.,]+/g, "");
+async function buscarCarpetaFlexible(unidad: string, padre: string, nombre: string) {
+  return (await buscarCarpeta(unidad, padre, nombre))
+    || (await hijas(unidad, padre)).find((c) => normNombre(c.name) === normNombre(nombre)) || null;
+}
 async function asegurarCarpeta(unidad: string, padre: string, nombre: string) {
-  return (await buscarCarpeta(unidad, padre, nombre)) || (await crearCarpeta(unidad, padre, nombre));
+  return (await buscarCarpetaFlexible(unidad, padre, nombre)) || (await crearCarpeta(unidad, padre, nombre));
 }
 async function meta(unidad: string, id: string) {
   return await g(unidad, `${DRIVE}/files/${encodeURIComponent(id)}?supportsAllDrives=true&fields=id,name,mimeType,parents,trashed,webViewLink`);
@@ -150,7 +158,7 @@ async function rutaEsperada(sb: ReturnType<typeof createClient>, tx: Tx, unidad:
   const [a, m, d] = String(tx.dia).slice(0, 10).split("-");
   const niveles = [
     ...(Number(a) >= 2027 ? [a] : []),
-    `${m}-${MES_ABR[Number(m) - 1]}`,
+    `${m} - ${MES_ABR[Number(m) - 1]}`,
     `${d}${m}${a.slice(2)}`,
     region,
     `${sae.padStart(5, "0")}-${provNombre}`,
@@ -280,7 +288,7 @@ async function candidatas(sb: ReturnType<typeof createClient>, txId: string) {
   if (r.faltan.length) return { ok: true, faltan: r.faltan, carpetas: [] };
   let padre = raiz;
   for (const n of r.niveles!) {
-    const c = await buscarCarpeta(unidad, padre, n);
+    const c = await buscarCarpetaFlexible(unidad, padre, n);
     if (!c) return { ok: true, faltan: [], ruta: r.niveles!.join(" / "), carpetas: [] };
     padre = c.id;
   }
@@ -312,19 +320,25 @@ async function raizDe(sb: ReturnType<typeof createClient>, unidad: string) {
 /* Meses disponibles: los "MM-MES" en la raíz (2026) y dentro de carpetas "AAAA". */
 async function meses(sb: ReturnType<typeof createClient>, unidad: string) {
   const raiz = await raizDe(sb, unidad);
+  // Diagnóstico: si la cuenta del token no ve la raíz, Drive contesta "not found".
+  let infoRaiz: { name?: string } = {};
+  try { infoRaiz = await meta(unidad, raiz); }
+  catch (e) { throw new Falla(`La cuenta conectada no puede ver la carpeta raíz de ${unidad} (${(e as Error).message}). Compártela con esa cuenta como Editor.`); }
+  const enRaiz = await hijas(unidad, raiz);
   const out: { id: string; nombre: string; anio: number }[] = [];
-  for (const c of await hijas(unidad, raiz)) {
-    if (/^\d{2}-[A-ZÁÉÍÓÚ]{3}$/i.test(c.name)) out.push({ id: c.id, nombre: c.name, anio: 2026 });
+  for (const c of enRaiz) {
+    if (/^\s*\d{1,2}\s*[-_ ]\s*[A-Za-zÁÉÍÓÚáéíóú]{3,}/.test(c.name)) out.push({ id: c.id, nombre: c.name, anio: 2026 });
     else if (/^\d{4}$/.test(c.name)) {
-      for (const m of await hijas(unidad, c.id)) if (/^\d{2}-[A-ZÁÉÍÓÚ]{3}$/i.test(m.name)) out.push({ id: m.id, nombre: m.name, anio: Number(c.name) });
+      for (const m of await hijas(unidad, c.id)) if (/^\s*\d{1,2}\s*[-_ ]\s*[A-Za-zÁÉÍÓÚáéíóú]{3,}/.test(m.name)) out.push({ id: m.id, nombre: m.name, anio: Number(c.name) });
     }
   }
-  return { ok: true, meses: out.sort((a, b) => a.anio - b.anio || a.nombre.localeCompare(b.nombre)) };
+  return { ok: true, raiz: infoRaiz.name || "", en_raiz: enRaiz.map((c) => c.name).slice(0, 40),
+    meses: out.sort((a, b) => a.anio - b.anio || a.nombre.localeCompare(b.nombre)) };
 }
 /* Un mes: día / región / proveedor, con las subcarpetas de cada proveedor y cuántos archivos sueltos tiene. */
 async function escanearMes(sb: ReturnType<typeof createClient>, unidad: string, mesId: string) {
   await raizDe(sb, unidad);
-  const dias = (await hijas(unidad, mesId)).filter((d) => /^\d{6}$/.test(d.name));
+  const dias = (await hijas(unidad, mesId)).filter((d) => /^\s*\d{6}/.test(d.name));
   const regiones = (await enPool(dias, 6, async (d) => (await hijas(unidad, d.id)).map((r) => ({ dia: d, region: r })))).flat();
   const provs = (await enPool(regiones, 6, async (x) => (await hijas(unidad, x.region.id)).map((p) => ({ ...x, prov: p })))).flat();
   const entradas = await enPool(provs, 6, async (x) => {

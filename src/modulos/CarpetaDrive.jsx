@@ -174,6 +174,8 @@ const fechaDeCarpeta = (nombre) => {
   return m ? `20${m[3]}-${m[2]}-${m[1]}` : null;
 };
 
+const RE_AUX = /^(im[aá]gen(es)?|fotos?|fotograf[ií]as?|evidencias?|xml|pdfs?|facturas?|soportes?|anexos?|docs?|documentos?|comprobantes?|cotizaci[oó]n(es)?)$/i;
+
 function cruzar({ entradas, ligadas, transacciones, proveedores, gruposZona }) {
   const txLigadas = new Set(ligadas.map((l) => l.transaccion_id));
   const carpetasLigadas = new Set(ligadas.map((l) => l.carpeta_id));
@@ -195,8 +197,12 @@ function cruzar({ entradas, ligadas, transacciones, proveedores, gruposZona }) {
       const provOk = (sae && saeTx && sae === saeTx) || parecido(provNombre, p?.nombre || t.proveedor) >= 0.6;
       return regionOk && provOk;
     });
-    const hojas = e.subcarpetas.length
-      ? e.subcarpetas.map((s) => ({ ...s, nivel: "transacción" }))
+    /* v3.62.0: subcarpetas de apoyo ("Imagenes", "XML", "Facturas"…) no son
+       transacciones: si todas son de apoyo, la carpeta del proveedor es la de la
+       transacción; si hay de los dos tipos, las de apoyo se omiten. */
+    const reales = e.subcarpetas.filter((s) => !RE_AUX.test(String(s.nombre).trim()));
+    const hojas = reales.length
+      ? reales.map((s) => ({ ...s, nivel: "transacción" }))
       : [{ id: e.proveedor.id, nombre: e.proveedor.nombre, url: e.proveedor.url, nivel: "proveedor" }];
     for (const h of hojas) {
       if (carpetasLigadas.has(h.id)) continue;
@@ -207,7 +213,9 @@ function cruzar({ entradas, ligadas, transacciones, proveedores, gruposZona }) {
       else if (opciones.length > 1 && opciones[0].score >= 0.5 && opciones[0].score > (opciones[1]?.score || 0)) propuesta = opciones[0].t.id;
       filas.push({
         clave: h.id, carpeta: h, ruta: [e.dia, e.region, e.proveedor.nombre, h.nivel === "transacción" ? h.nombre : ""].filter(Boolean).join(" / "),
-        fecha, region: e.region, archivos: e.archivos, opciones, propuesta,
+        fecha, mes: fecha ? fecha.slice(0, 7) : "", region: e.region, archivos: e.archivos, opciones, propuesta,
+        sinSae: !sae, sinFecha: !fecha, revisando: /REVISANDO/i.test(e.proveedor.nombre),
+        auxOmitidas: e.subcarpetas.length - reales.length,
       });
     }
   }
@@ -386,9 +394,20 @@ export function EscaneoDrivePanel({ unidad, transacciones = [], proveedores = []
   const [ligando, setLigando] = useState(null);
   const [error, setError] = useState("");
   const [filtro, setFiltro] = useState("propuestas");
+  const [buscar, setBuscar] = useState("");
+  const [mes, setMes] = useState("");
   const [vista, setVista] = useState("arbol");
+  /* v3.62.0: carpetas que no se quieren volver a ver en el escaneo (se
+     recuerdan en este navegador, por compañía). */
+  const claveOcultas = `drive-escaneo-ocultas-${unidad}`;
+  const [ocultas, setOcultas] = useState(() => { try { return new Set(JSON.parse(localStorage.getItem(claveOcultas) || "[]")); } catch { return new Set(); } });
+  const guardarOcultas = (set) => { setOcultas(set); try { localStorage.setItem(claveOcultas, JSON.stringify([...set])); } catch { /* */ } };
 
-  useEffect(() => { companiasConDrive().then((s) => setHabilitada(s.has(unidad))); setFilas(null); }, [unidad]);
+  useEffect(() => {
+    companiasConDrive().then((st) => setHabilitada(st.has(unidad)));
+    setFilas(null);
+    try { setOcultas(new Set(JSON.parse(localStorage.getItem(`drive-escaneo-ocultas-${unidad}`) || "[]"))); } catch { setOcultas(new Set()); }
+  }, [unidad]);
 
   const escanear = async () => {
     setError(""); setFilas(null); setLigando(null);
@@ -407,15 +426,85 @@ export function EscaneoDrivePanel({ unidad, transacciones = [], proveedores = []
       }
       const res = cruzar({ entradas, ligadas, transacciones: transacciones.filter((t) => t.unidad_detectada === unidad), proveedores: proveedores.filter((p) => p.unidad === unidad), gruposZona });
       setFilas(res);
-      setElegidas(Object.fromEntries(res.filter((f) => f.propuesta).map((f) => [f.clave, f.propuesta])));
+      // Propuestas iniciales sin repetir transacción: si dos carpetas proponen la
+      // misma, se queda la de mejor coincidencia de concepto.
+      const mejor = new Map();
+      res.forEach((f) => {
+        if (!f.propuesta) return;
+        const sc = f.opciones.find((o) => o.t.id === f.propuesta)?.score || 0;
+        const prev = mejor.get(f.propuesta);
+        if (!prev || sc > prev.sc) mejor.set(f.propuesta, { clave: f.clave, sc });
+      });
+      setElegidas(Object.fromEntries([...mejor.entries()].map(([tx, v]) => [v.clave, tx])));
     } catch (e) { setError(e.message || String(e)); }
     setAvance("");
   };
 
+  /* ---------- Diagnóstico de cada fila ---------- */
+  const usos = new Map();
+  Object.entries(elegidas).forEach(([c, tx]) => { if (tx) usos.set(tx, [...(usos.get(tx) || []), c]); });
+  const PROBLEMAS = {
+    repetida: { label: "Transacción repetida", tono: "red", ayuda: "La misma transacción está elegida para otra carpeta." },
+    sin_candidata: { label: "Sin transacción", tono: "amber", ayuda: "No hay transacción de ese día, región y proveedor sin carpeta." },
+    varias: { label: "Varias opciones", tono: "amber", ayuda: "Hay más de una transacción posible y ninguna destaca por concepto." },
+    baja: { label: "Coincidencia débil", tono: "amber", ayuda: "La transacción elegida no se parece al nombre de la carpeta." },
+    sin_sae: { label: "Proveedor sin número", tono: "amber", ayuda: "El nombre de la carpeta del proveedor no trae número SAE." },
+    sin_fecha: { label: "Día sin fecha", tono: "amber", ayuda: "El nombre de la carpeta del día no trae DDMMAA." },
+    revisando: { label: "En revisión", tono: "gris", ayuda: "La carpeta del proveedor dice REVISANDO." },
+  };
+  const problemasDe = (f) => {
+    const out = [];
+    const tx = elegidas[f.clave];
+    if (tx && (usos.get(tx) || []).length > 1) out.push("repetida");
+    if (!f.opciones.length) out.push("sin_candidata");
+    else if (!tx && f.opciones.length > 1) out.push("varias");
+    if (tx && f.carpeta.nivel === "transacción") {
+      const sc = f.opciones.find((o) => o.t.id === tx)?.score || 0;
+      if (sc < 0.3) out.push("baja");
+    }
+    if (f.sinSae) out.push("sin_sae");
+    if (f.sinFecha) out.push("sin_fecha");
+    if (f.revisando) out.push("revisando");
+    return out;
+  };
+
+  /* ---------- Acciones de depuración ---------- */
+  const resolverRepetidas = () => {
+    const nuevo = { ...elegidas };
+    usos.forEach((claves, tx) => {
+      if (claves.length < 2) return;
+      const conScore = claves.map((c) => ({ c, sc: (filas.find((f) => f.clave === c)?.opciones.find((o) => o.t.id === tx)?.score) || 0 }))
+        .sort((a, b) => b.sc - a.sc);
+      conScore.slice(1).forEach(({ c }) => { delete nuevo[c]; });
+    });
+    setElegidas(nuevo); setError("");
+  };
+  const quitarDebiles = () => {
+    const nuevo = { ...elegidas };
+    (filas || []).forEach((f) => { if (problemasDe(f).includes("baja")) delete nuevo[f.clave]; });
+    setElegidas(nuevo);
+  };
+  const limpiarVisibles = () => {
+    const nuevo = { ...elegidas };
+    visibles.forEach((f) => { delete nuevo[f.clave]; });
+    setElegidas(nuevo);
+  };
+  const proponerVisibles = () => {
+    const nuevo = { ...elegidas };
+    visibles.forEach((f) => { if (f.propuesta && !nuevo[f.clave]) nuevo[f.clave] = f.propuesta; });
+    setElegidas(nuevo);
+  };
+  const ocultar = (clave) => {
+    const n = new Set(ocultas); n.add(clave); guardarOcultas(n);
+    setElegidas((p) => { const x = { ...p }; delete x[clave]; return x; });
+  };
+  const mostrar = (clave) => { const n = new Set(ocultas); n.delete(clave); guardarOcultas(n); };
+
   const ligarElegidas = async () => {
-    const lista = Object.entries(elegidas).filter(([, tx]) => tx);
-    const usadas = new Set(); const dup = lista.filter(([, tx]) => (usadas.has(tx) ? true : (usadas.add(tx), false)));
-    if (dup.length) { setError("Elegiste la misma transacción para dos carpetas. Deja solo una."); return; }
+    const lista = Object.entries(elegidas).filter(([c, tx]) => tx && !ocultas.has(c));
+    const nRep = [...usos.values()].filter((c) => c.length > 1).length;
+    if (nRep) { setError(`Hay ${nRep} transacción(es) elegida(s) para más de una carpeta. Usa "Resolver repetidas" o corrígelas en el filtro Con problemas.`); return; }
+    setError("");
     const res = { total: lista.length, hechas: 0, ok: 0, fallas: [] };
     setLigando({ ...res });
     for (const [carpetaId, txId] of lista) {
@@ -431,10 +520,39 @@ export function EscaneoDrivePanel({ unidad, transacciones = [], proveedores = []
   if (habilitada === false) {
     return <div style={{ fontSize: 12.5, color: T.textFaint, padding: 16 }}>{unidad} todavía no tiene configurada su carpeta de Programaciones de Pago en Drive.</div>;
   }
-  const visibles = (filas || []).filter((f) => filtro === "todas" || (filtro === "propuestas" ? !!f.propuesta : !f.propuesta));
-  const nElegidas = Object.values(elegidas).filter(Boolean).length;
+
+  /* ---------- Filtros ---------- */
+  const q = normTxt(buscar);
+  const coincideTexto = (f) => !q || normTxt(f.ruta).includes(q) || f.opciones.some(({ t }) =>
+    normTxt(`${t.folio_transaccion} ${t.concepto_detallado} ${t.proveedor}`).includes(q));
+  const base = (filas || []).filter((f) => (filtro === "ocultas" ? ocultas.has(f.clave) : !ocultas.has(f.clave)) && (!mes || f.mes === mes) && coincideTexto(f));
+  const conProblemas = (f) => problemasDe(f).some((k) => k !== "revisando");
+  const FILTROS = [
+    ["propuestas", "Con propuesta", (f) => !!elegidas[f.clave]],
+    ["sin", "Sin propuesta", (f) => !elegidas[f.clave]],
+    ["problemas", "Con problemas", conProblemas],
+    ...Object.keys(PROBLEMAS).map((k) => [`p:${k}`, PROBLEMAS[k].label, (f) => problemasDe(f).includes(k)]),
+    ["todas", "Todas", () => true],
+    ["ocultas", "Ocultas", () => true],
+  ];
+  const fnFiltro = (FILTROS.find(([k]) => k === filtro) || FILTROS[0])[2];
+  const visibles = base.filter(fnFiltro);
+  const nElegidas = Object.entries(elegidas).filter(([c, tx]) => tx && !ocultas.has(c)).length;
+  const nRepetidas = [...usos.values()].filter((c) => c.length > 1).length;
+  const nDebiles = (filas || []).filter((f) => problemasDe(f).includes("baja")).length;
+  const meses = [...new Set((filas || []).map((f) => f.mes).filter(Boolean))].sort();
+  const contar = (fn) => (filas || []).filter((f) => !ocultas.has(f.clave) && (!mes || f.mes === mes) && coincideTexto(f)).filter(fn).length;
+  const ocupado = !!avance || !!(ligando && ligando.hechas < ligando.total);
+
   const th = { textAlign: "left", padding: "6px 8px", fontSize: 10.5, color: T.textFaint, textTransform: "uppercase", letterSpacing: "0.05em", borderBottom: `1px solid ${T.border}`, whiteSpace: "nowrap" };
   const td = { padding: "6px 8px", borderBottom: `1px solid ${T.borderSoft}`, fontSize: 12, verticalAlign: "top" };
+  const colorTono = { red: T.red, amber: T.amberDim || T.amber, gris: T.textFaint };
+  const chip = (k) => (
+    <span key={k} title={PROBLEMAS[k].ayuda}
+      style={{ fontSize: 10.5, padding: "1px 7px", borderRadius: 10, border: `1px solid ${colorTono[PROBLEMAS[k].tono]}`, color: colorTono[PROBLEMAS[k].tono], whiteSpace: "nowrap" }}>
+      {PROBLEMAS[k].label}
+    </span>
+  );
 
   return (
     <div style={{ background: T.panel, border: `1px solid ${T.border}`, borderRadius: 10, padding: 16 }}>
@@ -449,25 +567,55 @@ export function EscaneoDrivePanel({ unidad, transacciones = [], proveedores = []
         Recorre "Programaciones de Pago {unidad}" y propone a qué transacción corresponde cada carpeta que ya existe
         (por día, región, proveedor y concepto). Revisa y liga las que estén bien; nada se liga solo.
       </div>
-      <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap", marginBottom: 12 }}>
-        <Button onClick={escanear} disabled={!!avance || !!(ligando && ligando.hechas < ligando.total)}>{avance ? "Escaneando…" : filas ? "Volver a escanear" : "Escanear Drive"}</Button>
+      <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap", marginBottom: 10 }}>
+        <Button onClick={escanear} disabled={ocupado}>{avance ? "Escaneando…" : filas ? "Volver a escanear" : "Escanear Drive"}</Button>
         {avance && <span style={{ fontSize: 12, color: T.textDim }}>{avance}</span>}
         {filas && (
           <>
-            {[["propuestas", "Con propuesta"], ["sin", "Sin propuesta"], ["todas", "Todas"]].map(([k, l]) => (
-              <Button key={k} variant={filtro === k ? "primary" : "ghost"} onClick={() => setFiltro(k)}>
-                {l} ({k === "todas" ? filas.length : filas.filter((f) => (k === "propuestas" ? !!f.propuesta : !f.propuesta)).length})
-              </Button>
-            ))}
+            <TextInput value={buscar} onChange={(e) => setBuscar(e.target.value)} placeholder="Buscar carpeta, folio, concepto…" style={{ width: 240 }} />
+            <select value={mes} onChange={(e) => setMes(e.target.value)}
+              style={{ padding: "6px 8px", borderRadius: 6, border: `1px solid ${T.border}`, background: T.panel, color: T.text, fontSize: 12 }}>
+              <option value="">Todos los meses</option>
+              {meses.map((m) => <option key={m} value={m}>{m}</option>)}
+            </select>
             <div style={{ flex: 1 }} />
             <label style={{ fontSize: 12, display: "flex", gap: 6, alignItems: "center" }}>
               <input type="checkbox" checked={copiar} onChange={(e) => setCopiar(e.target.checked)} />
               Copiar también los archivos de la app
             </label>
-            <Button onClick={ligarElegidas} disabled={!nElegidas || !!(ligando && ligando.hechas < ligando.total)}>Ligar seleccionadas ({nElegidas})</Button>
+            <Button onClick={ligarElegidas} disabled={!nElegidas || ocupado}>Ligar seleccionadas ({nElegidas})</Button>
           </>
         )}
       </div>
+
+      {filas && (
+        <>
+          <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: 8 }}>
+            {FILTROS.map(([k, l, fn]) => {
+              const n = k === "ocultas" ? (filas || []).filter((f) => ocultas.has(f.clave)).length : contar(fn);
+              if (k.startsWith("p:") && !n) return null;
+              return (
+                <Button key={k} variant={filtro === k ? "primary" : "ghost"} onClick={() => setFiltro(k)}
+                  style={k.startsWith("p:") ? { fontSize: 11.5, padding: "4px 9px" } : undefined}>
+                  {l} ({n})
+                </Button>
+              );
+            })}
+          </div>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center", marginBottom: 10, padding: "8px 10px",
+                        background: T.panelAlt, border: `1px solid ${T.borderSoft}`, borderRadius: 8, fontSize: 12 }}>
+            <b style={{ color: T.textDim }}>Depurar:</b>
+            <Button variant="ghost" disabled={!nRepetidas} onClick={resolverRepetidas}
+              title="Deja cada transacción solo en la carpeta que mejor coincide por concepto">Resolver repetidas ({nRepetidas})</Button>
+            <Button variant="ghost" disabled={!nDebiles} onClick={quitarDebiles}
+              title="Quita la selección de las carpetas cuyo nombre no se parece al concepto">Quitar coincidencias débiles ({nDebiles})</Button>
+            <Button variant="ghost" disabled={!visibles.length} onClick={proponerVisibles}>Usar propuestas en la vista</Button>
+            <Button variant="ghost" disabled={!visibles.length} onClick={limpiarVisibles}>Quitar selección de la vista</Button>
+            <span style={{ color: T.textFaint }}>· {visibles.length} carpeta(s) en la vista</span>
+          </div>
+        </>
+      )}
+
       {error && <div style={{ color: T.red, fontSize: 12, marginBottom: 10 }}>{error}</div>}
       {ligando && (
         <div style={{ fontSize: 12, color: ligando.fallas.length ? T.amberDim : T.textDim, marginBottom: 10 }}>
@@ -479,33 +627,49 @@ export function EscaneoDrivePanel({ unidad, transacciones = [], proveedores = []
       {filas && visibles.length > 0 && (
         <div style={{ overflowX: "auto" }}>
           <table style={{ width: "100%", borderCollapse: "collapse" }}>
-            <thead><tr><th style={th}>Carpeta en Drive</th><th style={th}>Transacción</th></tr></thead>
+            <thead><tr><th style={th}>Carpeta en Drive</th><th style={th}>Transacción</th><th style={{ ...th, width: 70 }} /></tr></thead>
             <tbody>
-              {visibles.map((f) => (
-                <tr key={f.clave}>
-                  <td style={{ ...td, width: "45%" }}>
-                    <a href={f.carpeta.url} target="_blank" rel="noreferrer" style={{ color: T.accent }}>📁 {f.ruta}</a>
-                    {f.carpeta.nivel === "proveedor" && f.archivos > 0 && (
-                      <div style={{ fontSize: 10.5, color: T.textFaint }}>{f.archivos} archivo(s) directo en la carpeta del proveedor</div>
-                    )}
-                  </td>
-                  <td style={td}>
-                    {!f.opciones.length ? (
-                      <span style={{ color: T.textFaint }}>No hay transacción de ese día, región y proveedor sin carpeta.</span>
-                    ) : (
-                      <select value={elegidas[f.clave] || ""} onChange={(e) => setElegidas((p) => ({ ...p, [f.clave]: e.target.value }))}
-                        style={{ width: "100%", padding: "5px 6px", borderRadius: 6, border: `1px solid ${T.border}`, background: T.panel, color: T.text, fontSize: 12 }}>
-                        <option value="">— No ligar —</option>
-                        {f.opciones.map(({ t, score }) => (
-                          <option key={t.id} value={t.id}>
-                            {t.folio_transaccion || "(sin folio)"} · {t.concepto_detallado || "sin concepto"} · {fmtMonto(t)}{score >= 0.5 ? " ✓" : ""}
-                          </option>
-                        ))}
-                      </select>
-                    )}
-                  </td>
-                </tr>
-              ))}
+              {visibles.map((f) => {
+                const probs = problemasDe(f);
+                const rep = probs.includes("repetida");
+                return (
+                  <tr key={f.clave} style={{ background: rep ? `${T.red}10` : "transparent" }}>
+                    <td style={{ ...td, width: "45%" }}>
+                      <a href={f.carpeta.url} target="_blank" rel="noreferrer" style={{ color: T.accent }}>📁 {f.ruta}</a>
+                      {f.carpeta.nivel === "proveedor" && f.archivos > 0 && (
+                        <div style={{ fontSize: 10.5, color: T.textFaint }}>{f.archivos} archivo(s) directo en la carpeta del proveedor</div>
+                      )}
+                      {f.auxOmitidas > 0 && (
+                        <div style={{ fontSize: 10.5, color: T.textFaint }}>{f.auxOmitidas} subcarpeta(s) de apoyo omitida(s) (Imágenes, XML…)</div>
+                      )}
+                      {probs.length > 0 && <div style={{ display: "flex", gap: 4, flexWrap: "wrap", marginTop: 4 }}>{probs.map(chip)}</div>}
+                    </td>
+                    <td style={td}>
+                      {!f.opciones.length ? (
+                        <span style={{ color: T.textFaint }}>No hay transacción de ese día, región y proveedor sin carpeta.</span>
+                      ) : (
+                        <select value={elegidas[f.clave] || ""} onChange={(e) => setElegidas((p) => ({ ...p, [f.clave]: e.target.value }))}
+                          style={{ width: "100%", padding: "5px 6px", borderRadius: 6, border: `1px solid ${rep ? T.red : T.border}`, background: T.panel, color: T.text, fontSize: 12 }}>
+                          <option value="">— No ligar —</option>
+                          {f.opciones.map(({ t, score }) => {
+                            const otra = (usos.get(t.id) || []).some((c) => c !== f.clave);
+                            return (
+                              <option key={t.id} value={t.id}>
+                                {t.folio_transaccion || "(sin folio)"} · {t.concepto_detallado || "sin concepto"} · {fmtMonto(t)}{score >= 0.5 ? " ✓" : ""}{otra ? "  (ya elegida en otra carpeta)" : ""}
+                              </option>
+                            );
+                          })}
+                        </select>
+                      )}
+                    </td>
+                    <td style={{ ...td, textAlign: "right" }}>
+                      {ocultas.has(f.clave)
+                        ? <Button variant="ghost" onClick={() => mostrar(f.clave)} title="Volver a mostrar en el escaneo">Mostrar</Button>
+                        : <Button variant="ghost" onClick={() => ocultar(f.clave)} title="No volver a mostrar esta carpeta en el escaneo">Ocultar</Button>}
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         </div>

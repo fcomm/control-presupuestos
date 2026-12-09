@@ -402,8 +402,9 @@ const uid = () => {
 // MINOR = feature nueva, PATCH = fix/ajuste menor. Se muestra en el header de
 // la app y debe ir en el nombre del archivo que se comparte (App-v1.5.0.jsx).
 // ----------------------------------------------------------------------
-const APP_VERSION = "3.61.1";
+const APP_VERSION = "3.62.0";
 const CHANGELOG = [
+  { v: "3.62.0", desc: "Carpetas en Drive > Escanear y ligar: herramientas para depurar. Diagnostico por carpeta (transaccion repetida, sin transaccion, varias opciones, coincidencia debil, proveedor sin numero, dia sin fecha, en revision) con filtros por cada problema; busqueda y filtro por mes; Resolver repetidas, Quitar coincidencias debiles, usar/quitar propuestas en la vista; Ocultar carpetas que no interesan (se recuerdan); las subcarpetas de apoyo (Imagenes, XML...) ya no se toman como transacciones; las propuestas iniciales ya no repiten transaccion." },
   { v: "3.61.1", desc: "Si se publica una version nueva mientras la app esta abierta, la app se recarga sola una vez al fallar la carga de una herramienta (Separar/Unir PDF, Excel) en vez de mostrar error; el mensaje ahora dice que hay que recargar la pagina." },
   { v: "3.61.0", desc: "Correo: solo las cuentas remitentes de Catalogo > Correos (las de Paco) pueden enviar; para los demas usuarios el boton no aparece y la funcion lo rechaza." },
   { v: "3.60.0", desc: "Catalogo > Correos: por compania, remitente (su cuenta de Google), si el envio esta habilitado y los destinatarios (Para, CC, CCO) y saludo de la Programacion de Pagos. El correo de Programaciones toma esos datos y solo se envia si la compania esta habilitada (hoy solo OSB)." },

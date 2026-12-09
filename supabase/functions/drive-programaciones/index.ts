@@ -1,0 +1,326 @@
+// drive-programaciones: crea y llena en Google Drive la carpeta de una
+// transacción dentro de "Programaciones de Pago <compañía>":
+//   raíz / [AAAA desde 2027] / MM-MES / DDMMAA / Región / 00000-PROVEEDOR / Concepto
+// y copia ahí sus archivos (factura, XML, soportes, cotización, comprobante y
+// los de su Solicitud). También liga una carpeta que alguien creó a mano.
+//
+// Secretos (Supabase › Edge Functions › Secrets):
+//   GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET          del client_secret / token.json
+//   GOOGLE_REFRESH_TOKEN_<UNIDAD>  (p. ej. _OSB)    o GOOGLE_REFRESH_TOKEN para todas
+// Corre con la sesión de quien la llama: los permisos (RLS) son los de la app.
+import "jsr:@supabase/functions-js/edge-runtime.d.ts";
+import { createClient } from "npm:@supabase/supabase-js@2";
+
+const CORS = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
+  "Access-Control-Allow-Methods": "POST, OPTIONS",
+};
+const json = (body: unknown, status = 200) =>
+  new Response(JSON.stringify(body), { status, headers: { ...CORS, "Content-Type": "application/json" } });
+
+const FOLDER = "application/vnd.google-apps.folder";
+const DRIVE = "https://www.googleapis.com/drive/v3";
+const MES_ABR = ["ENE", "FEB", "MAR", "ABR", "MAY", "JUN", "JUL", "AGO", "SEP", "OCT", "NOV", "DIC"];
+// Prefijo del archivo en la carpeta, por categoría del adjunto.
+const PREFIJO: Record<string, string> = {
+  factura: "FACTURA", xml: "FACTURA", cotizacion: "SOPORTE", soporte: "SOPORTE", specs: "SOPORTE",
+  relacionado: "SOPORTE", otro: "SOPORTE", comprobante: "COMPROBANTE", rep: "COMPROBANTE",
+  smi: "SOLICITUD", spp: "SPP",
+};
+// Qué adjuntos de la transacción se copian (el REG no: lo pidieron sin él).
+const CATS_TX = ["factura", "xml", "cotizacion", "soporte", "comprobante", "rep", "spp"];
+
+const limpiarNombre = (s: string) =>
+  String(s || "").replace(/[\\/:*?"<>|\r\n\t]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 120);
+const esc = (s: string) => s.replace(/\\/g, "\\\\").replace(/'/g, "\\'");
+
+class Falla extends Error {}
+
+// ---------- Google ----------
+const tokens = new Map<string, string>();
+async function tokenDe(unidad: string) {
+  if (tokens.has(unidad)) return tokens.get(unidad)!;
+  const limpio = (v?: string) => (v || "").trim().replace(/^["']+|["']+$/g, "");
+  const id = limpio(Deno.env.get("GOOGLE_CLIENT_ID"));
+  const secret = limpio(Deno.env.get("GOOGLE_CLIENT_SECRET"));
+  const refresh = limpio(Deno.env.get(`GOOGLE_REFRESH_TOKEN_${unidad}`) || Deno.env.get("GOOGLE_REFRESH_TOKEN"));
+  if (!id || !secret || !refresh) {
+    throw new Falla(`Falta configurar la conexión a Google de ${unidad}: secretos GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET y GOOGLE_REFRESH_TOKEN_${unidad} en Supabase › Edge Functions › Secrets.`);
+  }
+  const r = await fetch("https://oauth2.googleapis.com/token", {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ client_id: id, client_secret: secret, refresh_token: refresh, grant_type: "refresh_token" }),
+  });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok || !d.access_token) {
+    throw new Falla(`Google rechazó la conexión de ${unidad} (${d.error || r.status}${d.error_description ? ": " + d.error_description : ""}). Revisa los secretos o vuelve a autorizar la cuenta.`);
+  }
+  tokens.set(unidad, d.access_token);
+  return d.access_token as string;
+}
+
+async function g(unidad: string, url: string, init: RequestInit = {}) {
+  const tk = await tokenDe(unidad);
+  for (let intento = 0; intento < 4; intento++) {
+    const r = await fetch(url, { ...init, headers: { Authorization: `Bearer ${tk}`, ...(init.headers || {}) } });
+    if (r.status === 429 || r.status >= 500) { await new Promise((ok) => setTimeout(ok, 600 * 2 ** intento)); continue; }
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Falla(`Drive: ${d?.error?.message || r.status}`);
+    return d;
+  }
+  throw new Falla("Drive no respondió; intenta de nuevo en un momento.");
+}
+const COMUN = "supportsAllDrives=true&includeItemsFromAllDrives=true";
+
+async function hijas(unidad: string, padre: string, soloCarpetas = true) {
+  const q = `'${esc(padre)}' in parents and trashed=false` + (soloCarpetas ? ` and mimeType='${FOLDER}'` : "");
+  const out: { id: string; name: string; mimeType: string; webViewLink?: string }[] = [];
+  let page = "";
+  do {
+    const d = await g(unidad, `${DRIVE}/files?${COMUN}&pageSize=1000&fields=nextPageToken,files(id,name,mimeType,webViewLink)&q=${encodeURIComponent(q)}${page ? "&pageToken=" + page : ""}`);
+    out.push(...(d.files || []));
+    page = d.nextPageToken || "";
+  } while (page);
+  return out;
+}
+async function buscarCarpeta(unidad: string, padre: string, nombre: string) {
+  const q = `'${esc(padre)}' in parents and trashed=false and mimeType='${FOLDER}' and name='${esc(nombre)}'`;
+  const d = await g(unidad, `${DRIVE}/files?${COMUN}&fields=files(id,name,webViewLink)&q=${encodeURIComponent(q)}`);
+  return (d.files || [])[0] || null;
+}
+async function crearCarpeta(unidad: string, padre: string, nombre: string) {
+  return await g(unidad, `${DRIVE}/files?supportsAllDrives=true&fields=id,name,webViewLink`, {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name: nombre, mimeType: FOLDER, parents: [padre] }),
+  });
+}
+async function asegurarCarpeta(unidad: string, padre: string, nombre: string) {
+  return (await buscarCarpeta(unidad, padre, nombre)) || (await crearCarpeta(unidad, padre, nombre));
+}
+async function meta(unidad: string, id: string) {
+  return await g(unidad, `${DRIVE}/files/${encodeURIComponent(id)}?supportsAllDrives=true&fields=id,name,mimeType,parents,trashed,webViewLink`);
+}
+
+// ---------- Datos ----------
+type Tx = {
+  id: string; unidad_detectada: string; dia: string | null; zona: string | null; proveedor: string | null;
+  proveedor_id: string | null; concepto_detallado: string | null; folio_transaccion: string | null;
+  solicitud_id: string | null; solicitud_concepto_id: string | null;
+};
+
+async function contexto(sb: ReturnType<typeof createClient>, txId: string) {
+  const { data: t, error } = await sb.from("transacciones")
+    .select("id, unidad_detectada, dia, zona, proveedor, proveedor_id, concepto_detallado, folio_transaccion, solicitud_id, solicitud_concepto_id")
+    .eq("id", txId).maybeSingle();
+  if (error) throw new Falla(error.message);
+  if (!t) throw new Falla("No encontré la transacción (o no tienes acceso a esa compañía).");
+  const tx = t as Tx;
+  const unidad = tx.unidad_detectada;
+  const { data: par } = await sb.from("solicitudes_parametros").select("drive_prog_raiz").eq("unidad", unidad).maybeSingle();
+  const raiz = (par as { drive_prog_raiz?: string } | null)?.drive_prog_raiz;
+  if (!raiz) throw new Falla(`${unidad} todavía no tiene carpeta raíz de Programaciones de Pago configurada.`);
+  return { tx, unidad, raiz };
+}
+
+/* La ruta esperada, sin crear nada. Devuelve qué falta si no se puede. */
+async function rutaEsperada(sb: ReturnType<typeof createClient>, tx: Tx, unidad: string) {
+  const faltan: string[] = [];
+  if (!tx.dia) faltan.push("día de pago");
+  let region = "";
+  if (!tx.zona) faltan.push("zona");
+  else {
+    const { data: zs } = await sb.from("zonas").select("nombre, grupo, unidad").eq("unidad", unidad);
+    const z = (zs || []).find((x: { nombre: string }) => String(x.nombre).trim().toLowerCase() === String(tx.zona).trim().toLowerCase());
+    region = String(z?.grupo || "").trim();
+    if (!region) faltan.push(`región (la zona "${tx.zona}" no tiene grupo en Catálogo › Zonas)`);
+  }
+  let provNombre = "", sae = "";
+  if (!tx.proveedor_id) faltan.push("proveedor ligado al catálogo");
+  else {
+    const { data: p } = await sb.from("proveedores").select("nombre, id_sae").eq("id", tx.proveedor_id).maybeSingle();
+    provNombre = limpiarNombre((p as { nombre?: string } | null)?.nombre || tx.proveedor || "");
+    sae = String((p as { id_sae?: string } | null)?.id_sae || "").trim().replace(/\D/g, "");
+    if (!sae) faltan.push(`ID SAE del proveedor ${provNombre || ""}`.trim());
+  }
+  const concepto = limpiarNombre(tx.concepto_detallado || "");
+  if (!concepto) faltan.push("concepto");
+  if (faltan.length) return { faltan };
+  const [a, m, d] = String(tx.dia).slice(0, 10).split("-");
+  const niveles = [
+    ...(Number(a) >= 2027 ? [a] : []),
+    `${m}-${MES_ABR[Number(m) - 1]}`,
+    `${d}${m}${a.slice(2)}`,
+    region,
+    `${sae.padStart(5, "0")}-${provNombre}`,
+  ];
+  return { faltan, niveles, concepto };
+}
+
+async function asegurarCarpetaTx(sb: ReturnType<typeof createClient>, txId: string) {
+  const { tx, unidad, raiz } = await contexto(sb, txId);
+  const { data: ya } = await sb.from("drive_prog_carpetas").select("*").eq("transaccion_id", tx.id).maybeSingle();
+  if (ya) {
+    try {
+      const m = await meta(unidad, (ya as { carpeta_id: string }).carpeta_id);
+      if (!m.trashed) return { tx, unidad, carpeta: { id: m.id, webViewLink: m.webViewLink }, ruta: (ya as { ruta?: string }).ruta, nueva: false };
+    } catch { /* la borraron o ya no hay acceso: se vuelve a armar */ }
+    await sb.from("drive_prog_carpetas").delete().eq("transaccion_id", tx.id);
+  }
+  const r = await rutaEsperada(sb, tx, unidad);
+  if (r.faltan.length) throw new Falla(`No se puede crear la carpeta: falta ${r.faltan.join(", ")}.`);
+  let padre = raiz;
+  for (const n of r.niveles!) padre = (await asegurarCarpeta(unidad, padre, n)).id;
+  // La de la transacción: si ya hay una con ese concepto y nadie la tiene ligada
+  // (p. ej. la creó un compañero a mano), se usa esa; si está ligada a otra, "(2)", "(3)"…
+  const existentes = await hijas(unidad, padre);
+  const { data: ligadas } = await sb.from("drive_prog_carpetas").select("carpeta_id").in("carpeta_id", existentes.map((e) => e.id).concat(["-"]));
+  const ocupadas = new Set((ligadas || []).map((x: { carpeta_id: string }) => x.carpeta_id));
+  let nombre = r.concepto!, n = 1, carpeta = null as null | { id: string; webViewLink?: string };
+  while (true) {
+    const e = existentes.find((x) => x.name === nombre);
+    if (!e) { carpeta = await crearCarpeta(unidad, padre, nombre); break; }
+    if (!ocupadas.has(e.id)) { carpeta = e; break; }
+    n += 1; nombre = `${r.concepto} (${n})`;
+  }
+  const ruta = [...r.niveles!, nombre].join(" / ");
+  const { error } = await sb.from("drive_prog_carpetas").upsert({
+    transaccion_id: tx.id, unidad, carpeta_id: carpeta!.id,
+    carpeta_url: carpeta!.webViewLink || `https://drive.google.com/drive/folders/${carpeta!.id}`, ruta, origen: "app",
+  });
+  if (error) throw new Falla(`No se pudo guardar la liga: ${error.message}`);
+  return { tx, unidad, carpeta: carpeta!, ruta, nueva: true };
+}
+
+async function sincronizar(sb: ReturnType<typeof createClient>, txId: string) {
+  const { tx, unidad, carpeta, ruta, nueva } = await asegurarCarpetaTx(sb, txId);
+  // Adjuntos de la transacción + los de su Solicitud (y del concepto de la Solicitud).
+  const lista: { id: string; categoria: string; nombre: string; drive_file_id: string | null; storage_path: string | null; mime: string | null }[] = [];
+  const sel = "id, categoria, nombre, drive_file_id, storage_path, mime, estado";
+  const a1 = await sb.from("adjuntos").select(sel).eq("entidad", "transaccion").eq("entidad_id", tx.id).in("categoria", CATS_TX).neq("estado", "por_borrar");
+  lista.push(...(a1.data || []));
+  if (tx.solicitud_id) {
+    const a2 = await sb.from("adjuntos").select(sel).eq("entidad", "solicitud").eq("entidad_id", tx.solicitud_id).neq("estado", "por_borrar");
+    lista.push(...(a2.data || []));
+  }
+  if (tx.solicitud_concepto_id) {
+    const a3 = await sb.from("adjuntos").select(sel).eq("entidad", "solicitud_concepto").eq("entidad_id", tx.solicitud_concepto_id).neq("estado", "por_borrar");
+    lista.push(...(a3.data || []));
+  }
+  const { data: hechos } = await sb.from("drive_prog_archivos").select("adjunto_id").eq("transaccion_id", tx.id);
+  const yaCopiados = new Set((hechos || []).map((h: { adjunto_id: string }) => h.adjunto_id));
+  const copiados: string[] = [], pendientes: string[] = [], errores: string[] = [];
+  for (const a of lista) {
+    if (yaCopiados.has(a.id)) continue;
+    const nombre = `${PREFIJO[a.categoria] || "SOPORTE"} - ${limpiarNombre(a.nombre)}`;
+    try {
+      let nuevoId = "";
+      if (a.drive_file_id) {
+        const d = await g(unidad, `${DRIVE}/files/${encodeURIComponent(a.drive_file_id)}/copy?supportsAllDrives=true&fields=id`, {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ name: nombre, parents: [carpeta.id] }),
+        });
+        nuevoId = d.id;
+      } else if (a.storage_path) {
+        // Todavía no pasa a Drive: se baja del almacenamiento de Supabase y se sube.
+        const { data: blob, error } = await sb.storage.from("solicitudes-adjuntos").download(a.storage_path);
+        if (error || !blob) throw new Error(error?.message || "no se pudo descargar");
+        const fd = new FormData();
+        fd.append("metadata", new Blob([JSON.stringify({ name: nombre, parents: [carpeta.id] })], { type: "application/json" }));
+        fd.append("file", blob, nombre);
+        const d = await g(unidad, `https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&supportsAllDrives=true&fields=id`, { method: "POST", body: fd });
+        nuevoId = d.id;
+      } else { pendientes.push(a.nombre); continue; }
+      await sb.from("drive_prog_archivos").insert({ transaccion_id: tx.id, adjunto_id: a.id, drive_file_id: nuevoId, nombre });
+      copiados.push(nombre);
+    } catch (e) { errores.push(`${a.nombre}: ${(e as Error).message}`); }
+  }
+  await sb.from("drive_prog_carpetas").update({ sincronizado_en: new Date().toISOString() }).eq("transaccion_id", tx.id);
+  return {
+    ok: true, transaccion_id: tx.id, folio: tx.folio_transaccion, carpeta_id: carpeta.id,
+    carpeta_url: carpeta.webViewLink || `https://drive.google.com/drive/folders/${carpeta.id}`, ruta, nueva,
+    copiados, pendientes, errores,
+  };
+}
+
+/* Liga una carpeta existente (pegada como liga o id) a la transacción, si está dentro de la raíz. */
+async function ligar(sb: ReturnType<typeof createClient>, txId: string, carpetaTxt: string) {
+  const { tx, unidad, raiz } = await contexto(sb, txId);
+  const id = (String(carpetaTxt).match(/folders\/([A-Za-z0-9_-]{10,})/) || String(carpetaTxt).match(/[?&]id=([A-Za-z0-9_-]{10,})/) || [null, String(carpetaTxt).trim()])[1];
+  if (!id || !/^[A-Za-z0-9_-]{10,}$/.test(id)) throw new Falla("Esa liga no parece de una carpeta de Drive.");
+  const m = await meta(unidad, id);
+  if (m.mimeType !== FOLDER) throw new Falla("La liga es de un archivo, no de una carpeta.");
+  if (m.trashed) throw new Falla("Esa carpeta está en la papelera.");
+  // Debe colgar de la raíz de Programaciones de esta compañía.
+  const nombres = [m.name];
+  let p = (m.parents || [])[0], dentro = false;
+  for (let i = 0; i < 10 && p; i++) {
+    if (p === raiz) { dentro = true; break; }
+    const mp = await meta(unidad, p);
+    nombres.unshift(mp.name);
+    p = (mp.parents || [])[0];
+  }
+  if (!dentro) throw new Falla(`Esa carpeta no está dentro de "Programaciones de Pago ${unidad}".`);
+  const { data: otra } = await sb.from("drive_prog_carpetas").select("transaccion_id").eq("carpeta_id", id).neq("transaccion_id", tx.id).maybeSingle();
+  if (otra) throw new Falla("Esa carpeta ya está ligada a otra transacción.");
+  const { error } = await sb.from("drive_prog_carpetas").upsert({
+    transaccion_id: tx.id, unidad, carpeta_id: id, carpeta_url: m.webViewLink || `https://drive.google.com/drive/folders/${id}`,
+    ruta: nombres.join(" / "), origen: "ligada",
+  });
+  if (error) throw new Falla(`No se pudo guardar la liga: ${error.message}`);
+  return await sincronizar(sb, txId);
+}
+
+/* Carpetas que ya existen bajo el proveedor (día/región/proveedor) para elegir y ligar. */
+async function candidatas(sb: ReturnType<typeof createClient>, txId: string) {
+  const { tx, unidad, raiz } = await contexto(sb, txId);
+  const r = await rutaEsperada(sb, tx, unidad);
+  if (r.faltan.length) return { ok: true, faltan: r.faltan, carpetas: [] };
+  let padre = raiz;
+  for (const n of r.niveles!) {
+    const c = await buscarCarpeta(unidad, padre, n);
+    if (!c) return { ok: true, faltan: [], ruta: r.niveles!.join(" / "), carpetas: [] };
+    padre = c.id;
+  }
+  const lista = await hijas(unidad, padre);
+  const { data: ligadas } = await sb.from("drive_prog_carpetas").select("carpeta_id, transaccion_id").in("carpeta_id", lista.map((e) => e.id).concat(["-"]));
+  const de = new Map((ligadas || []).map((x: { carpeta_id: string; transaccion_id: string }) => [x.carpeta_id, x.transaccion_id]));
+  return {
+    ok: true, faltan: [], ruta: r.niveles!.join(" / "),
+    carpetas: lista.map((e) => ({ id: e.id, nombre: e.name, url: e.webViewLink, ligada_a: de.get(e.id) || null })),
+  };
+}
+
+Deno.serve(async (req) => {
+  if (req.method === "OPTIONS") return new Response("ok", { headers: CORS });
+  if (req.method !== "POST") return json({ error: "Método no permitido" }, 405);
+  const auth = req.headers.get("Authorization") || "";
+  const sb = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_ANON_KEY")!, {
+    global: { headers: { Authorization: auth } }, auth: { persistSession: false },
+  });
+  const { data: u } = await sb.auth.getUser();
+  if (!u?.user) return json({ error: "Inicia sesión para usar esta función." }, 401);
+
+  let body: { accion?: string; transaccion_id?: string; transaccion_ids?: string[]; carpeta?: string };
+  try { body = await req.json(); } catch { return json({ error: "Cuerpo inválido" }, 400); }
+  try {
+    switch (body.accion) {
+      case "sincronizar": return json(await sincronizar(sb, body.transaccion_id!));
+      case "ligar": return json(await ligar(sb, body.transaccion_id!, body.carpeta || ""));
+      case "candidatas": return json(await candidatas(sb, body.transaccion_id!));
+      case "sincronizar_varias": {
+        // Para el Reporte con Folio: una por una; las que no se pueden se reportan sin detener las demás.
+        const res = [];
+        for (const id of (body.transaccion_ids || []).slice(0, 150)) {
+          try { res.push(await sincronizar(sb, id)); }
+          catch (e) { res.push({ ok: false, transaccion_id: id, error: (e as Error).message }); }
+        }
+        return json({ ok: true, resultados: res });
+      }
+      default: return json({ error: "Acción desconocida" }, 400);
+    }
+  } catch (e) {
+    return json({ error: (e as Error).message }, e instanceof Falla ? 400 : 500);
+  }
+});

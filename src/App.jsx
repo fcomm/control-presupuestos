@@ -44,6 +44,7 @@ function exigirLibrerias() {
 esperarLibrerias().catch(() => {});
 import { useCollection } from "./useCollection";
 import { supabase } from "./supabaseClient";
+import { CarpetaDrivePanel, sincronizarCarpetas, companiasConDrive } from "./modulos/CarpetaDrive";
 
 /* v3.52.0: la base común (tema, formatos, hooks y componentes pequeños) vive en src/base/. */
 import {
@@ -397,8 +398,9 @@ const uid = () => {
 // MINOR = feature nueva, PATCH = fix/ajuste menor. Se muestra en el header de
 // la app y debe ir en el nombre del archivo que se comparte (App-v1.5.0.jsx).
 // ----------------------------------------------------------------------
-const APP_VERSION = "3.52.0";
+const APP_VERSION = "3.53.0";
 const CHANGELOG = [
+  { v: "3.53.0", desc: "Carpetas en Google Drive (piloto OSB): en el detalle de la transaccion, Crear carpeta / Sincronizar archivos / Ligar carpeta existente en Programaciones de Pago (raiz / MM-MES / DDMMAA / Region / 00000-PROVEEDOR / Concepto, con carpeta del ano desde 2027). Al generar el Reporte con Folio se arman las carpetas del dia y se copian factura, XML, soportes, comprobante y los archivos de la Solicitud." },
   { v: "3.52.0", desc: "Reacomodo etapa 1 (sin cambios visibles): tema, formatos de dinero y fecha, hooks de estado y componentes pequenos (botones, campos, paneles, ventanas, paginador, columnas) pasan de App.jsx a src/base/." },
   { v: "3.51.0", desc: "Rendimiento en Transacciones: el filtrado, orden y datos de partida de las transacciones se recalculan solo cuando cambian los datos, la compania, los filtros o el orden (no en cada tecla); busqueda de partida por indice; los contratos de cliente se leen una vez por compania." },
   { v: "3.50.1", desc: "Importar / Exportar: cada seccion se carga hasta que se abre por primera vez (antes se cargaban todas al entrar)." },
@@ -16295,6 +16297,7 @@ function TransaccionesTab({ unidad, unidades, partidas, partidasApi, transaccion
                       </Button>
                     </div>
                   )}
+                  <CarpetaDrivePanel transaccion={t} />
                   <AdjuntosPanel
                     entidad="transaccion"
                     entidadId={t.id}
@@ -16949,6 +16952,8 @@ function ReportePagosTab({ unidad, partidas, transacciones, transaccionesApi, pr
   };
 
   const [generandoReporte, setGenerandoReporte] = useState(false);
+  /* v3.53.0: avance de las carpetas de Drive que se arman al generar el Reporte con Folio. */
+  const [driveDia, setDriveDia] = useState(null);
 
   /**
    * Enviar a Pagos: el acto que vuelve oficial el pago de una fecha.
@@ -17144,6 +17149,15 @@ function ReportePagosTab({ unidad, partidas, transacciones, transaccionesApi, pr
             `rehazlos desde el detalle de cada transacción.`
           : "") + avisoDetalle
       );
+      /* v3.53.0: carpetas de Programaciones de Pago en Drive (solo compañías con
+         raíz configurada). Corre después del aviso y no detiene nada: el avance
+         se ve en el recuadro de Enviar a Pagos. */
+      companiasConDrive().then((con) => {
+        if (!con.has(unidad)) return;
+        const ids = filasOrdenadas.map((f) => f.id);
+        setDriveDia({ total: ids.length, hechas: 0, ok: 0, fallas: [], fecha });
+        sincronizarCarpetas(ids, (r) => setDriveDia({ ...r, fecha }));
+      });
     } catch (err) {
       const guardado = paso === "guardar el envío" ? "" :
         "\n\nEl envío NO quedó guardado y no se descargó nada. Puedes volver a intentarlo: " +
@@ -17271,6 +17285,26 @@ function ReportePagosTab({ unidad, partidas, transacciones, transaccionesApi, pr
             </Button>
             <Button variant="ghost" onClick={exportarExcel} style={{ minWidth: 160 }}>Reporte sin Folio</Button>
           </div>
+          {driveDia && (
+            <div style={{ fontSize: 11.5, marginTop: 10, lineHeight: 1.5,
+                          color: driveDia.fallas.length ? T.amberDim : T.textDim }}>
+              <b>Carpetas en Drive del {fmtFecha(driveDia.fecha)}:</b>{" "}
+              {driveDia.hechas < driveDia.total
+                ? `armando ${driveDia.hechas} de ${driveDia.total}…`
+                : `${driveDia.ok} de ${driveDia.total} listas.`}
+              {driveDia.fallas.length > 0 && (
+                <ul style={{ margin: "4px 0 0 18px", padding: 0 }}>
+                  {driveDia.fallas.map((f) => {
+                    const fila = filasOrdenadas.find((x) => x.id === f.id);
+                    return <li key={f.id}>{fila ? `${fila.folio || ""} ${fila.proveedor || ""}`.trim() : f.id}: {f.error}</li>;
+                  })}
+                </ul>
+              )}
+              {driveDia.hechas >= driveDia.total && (
+                <Button variant="ghost" style={{ marginLeft: 8, padding: "2px 8px" }} onClick={() => setDriveDia(null)}>Cerrar</Button>
+              )}
+            </div>
+          )}
         </div>
 
         {nConFaltantes > 0 && (

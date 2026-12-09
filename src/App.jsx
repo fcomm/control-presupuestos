@@ -44,7 +44,7 @@ function exigirLibrerias() {
 esperarLibrerias().catch(() => {});
 import { useCollection } from "./useCollection";
 import { supabase } from "./supabaseClient";
-import { CarpetaDrivePanel, sincronizarCarpetas, companiasConDrive } from "./modulos/CarpetaDrive";
+import { CarpetaDrivePanel, sincronizarCarpetas, companiasConDrive, EscaneoDrivePanel } from "./modulos/CarpetaDrive";
 
 /* v3.52.0: la base común (tema, formatos, hooks y componentes pequeños) vive en src/base/. */
 import {
@@ -398,8 +398,9 @@ const uid = () => {
 // MINOR = feature nueva, PATCH = fix/ajuste menor. Se muestra en el header de
 // la app y debe ir en el nombre del archivo que se comparte (App-v1.5.0.jsx).
 // ----------------------------------------------------------------------
-const APP_VERSION = "3.53.0";
+const APP_VERSION = "3.54.0";
 const CHANGELOG = [
+  { v: "3.54.0", desc: "Archivo > Carpetas en Drive: escanea Programaciones de Pago de la compania y propone a que transaccion corresponde cada carpeta existente (dia, region, proveedor por ID SAE o nombre, y concepto); se revisa y se ligan las elegidas, con opcion de copiar los archivos de la app." },
   { v: "3.53.0", desc: "Carpetas en Google Drive (piloto OSB): en el detalle de la transaccion, Crear carpeta / Sincronizar archivos / Ligar carpeta existente en Programaciones de Pago (raiz / MM-MES / DDMMAA / Region / 00000-PROVEEDOR / Concepto, con carpeta del ano desde 2027). Al generar el Reporte con Folio se arman las carpetas del dia y se copian factura, XML, soportes, comprobante y los archivos de la Solicitud." },
   { v: "3.52.0", desc: "Reacomodo etapa 1 (sin cambios visibles): tema, formatos de dinero y fecha, hooks de estado y componentes pequenos (botones, campos, paneles, ventanas, paginador, columnas) pasan de App.jsx a src/base/." },
   { v: "3.51.0", desc: "Rendimiento en Transacciones: el filtrado, orden y datos de partida de las transacciones se recalculan solo cuando cambian los datos, la compania, los filtros o el orden (no en cada tecla); busqueda de partida por indice; los contratos de cliente se leen una vez por compania." },
@@ -12606,6 +12607,7 @@ const SECCIONES_TX_IO = [
   { id: "solicitudes",  grupo: "Archivo",  label: "SPP Generadas",       corto: "SPP" },
   { id: "envios-sem",   grupo: "Archivo",  label: "Autorizaciones Semanales", corto: "AUT" },
   { id: "envios-dia",   grupo: "Archivo",  label: "Programaciones de Pago",   corto: "PRG" },
+  { id: "drive",        grupo: "Archivo",  label: "Carpetas en Drive",        corto: "DRV" },
 ];
 
 /* v3.48.0 — Archivo › Envíos y Revisiones: listado (solo lectura) de lo que
@@ -15577,6 +15579,9 @@ function TransaccionesTab({ unidad, unidades, partidas, partidasApi, transaccion
             </SeccionIoLazy>
             {seccionIo === "envios-sem" && <EnviosRevisionesPanel unidad={unidad} vista="semanal" />}
             {seccionIo === "envios-dia" && <EnviosRevisionesPanel unidad={unidad} vista="diario" />}
+            {seccionIo === "drive" && (
+              <EscaneoDrivePanel unidad={unidad} transacciones={transUnidad} proveedores={proveedoresApi.rows} gruposZona={gruposZona} />
+            )}
             <SeccionIoLazy id="masiva" actual={seccionIo} visitadas={ioVisitadas}>
               <ImportarTransaccionesPanel partidas={partidas} proveedores={proveedoresApi.rows} cuentas={cuentasApi.rows} transaccionesApi={transaccionesApi} />
             </SeccionIoLazy>

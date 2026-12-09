@@ -152,3 +152,187 @@ export function CarpetaDrivePanel({ transaccion }) {
     </div>
   );
 }
+
+/* ======================================================================
+   v3.54.0 — Escanear la carpeta de Programaciones y ligar lo que ya existe.
+   La función solo lista Drive (mes por mes); el cruce con las transacciones
+   se hace aquí, con las que la app ya tiene cargadas. Nada se liga sin que
+   lo confirmes.
+   ====================================================================== */
+const normTxt = (s) => String(s || "").normalize("NFD").replace(/[̀-ͯ]/g, "")
+  .toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+const VACIAS = new Set(["sa", "de", "cv", "s", "c", "v", "rl", "sapi", "srl", "y", "la", "el", "los", "las", "del", "para", "por", "con"]);
+const tokens = (s) => normTxt(s).split(" ").filter((w) => w.length > 1 && !VACIAS.has(w));
+function parecido(a, b) {
+  const A = new Set(tokens(a)), B = new Set(tokens(b));
+  if (!A.size || !B.size) return 0;
+  let c = 0; A.forEach((w) => { if (B.has(w)) c++; });
+  return c / Math.min(A.size, B.size);
+}
+const fechaDeCarpeta = (ddmmaa) => (/^\d{6}$/.test(ddmmaa) ? `20${ddmmaa.slice(4, 6)}-${ddmmaa.slice(2, 4)}-${ddmmaa.slice(0, 2)}` : null);
+
+function cruzar({ entradas, ligadas, transacciones, proveedores, gruposZona }) {
+  const txLigadas = new Set(ligadas.map((l) => l.transaccion_id));
+  const carpetasLigadas = new Set(ligadas.map((l) => l.carpeta_id));
+  const provPorId = new Map(proveedores.map((p) => [p.id, p]));
+  const grupoDe = (zona) => normTxt(gruposZona[String(zona || "").trim().toLowerCase()] || zona || "");
+  const filas = [];
+  for (const e of entradas) {
+    const fecha = fechaDeCarpeta(e.dia);
+    const m = String(e.proveedor.nombre).match(/^\s*(\d+)\s*-\s*(.*)$/);
+    const sae = m ? String(Number(m[1])) : "";
+    const provNombre = m ? m[2] : e.proveedor.nombre;
+    const delDia = transacciones.filter((t) => !t.cancelada_en && t.dia === fecha && !txLigadas.has(t.id));
+    const candidatos = delDia.filter((t) => {
+      const regionOk = !t.zona || grupoDe(t.zona) === normTxt(e.region);
+      const p = provPorId.get(t.proveedor_id);
+      const saeTx = p?.id_sae ? String(Number(String(p.id_sae).replace(/\D/g, "")) || "") : "";
+      const provOk = (sae && saeTx && sae === saeTx) || parecido(provNombre, p?.nombre || t.proveedor) >= 0.6;
+      return regionOk && provOk;
+    });
+    const hojas = e.subcarpetas.length
+      ? e.subcarpetas.map((s) => ({ ...s, nivel: "transacción" }))
+      : [{ id: e.proveedor.id, nombre: e.proveedor.nombre, url: e.proveedor.url, nivel: "proveedor" }];
+    for (const h of hojas) {
+      if (carpetasLigadas.has(h.id)) continue;
+      const opciones = candidatos.map((t) => ({ t, score: h.nivel === "transacción" ? parecido(h.nombre, t.concepto_detallado) : 0 }))
+        .sort((a, b) => b.score - a.score);
+      let propuesta = null;
+      if (opciones.length === 1) propuesta = opciones[0].t.id;
+      else if (opciones.length > 1 && opciones[0].score >= 0.5 && opciones[0].score > (opciones[1]?.score || 0)) propuesta = opciones[0].t.id;
+      filas.push({
+        clave: h.id, carpeta: h, ruta: `${e.dia} / ${e.region} / ${e.proveedor.nombre}${h.nivel === "transacción" ? " / " + h.nombre : ""}`,
+        fecha, region: e.region, archivos: e.archivos, opciones, propuesta,
+      });
+    }
+  }
+  return filas;
+}
+
+const fmtMonto = (t) => `$${(Number(t.importe) || 0).toLocaleString("es-MX", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${t.moneda || "MXP"}`;
+
+export function EscaneoDrivePanel({ unidad, transacciones = [], proveedores = [], gruposZona = {} }) {
+  const [habilitada, setHabilitada] = useState(null);
+  const [avance, setAvance] = useState("");
+  const [filas, setFilas] = useState(null);
+  const [elegidas, setElegidas] = useState({});   // carpeta_id -> transaccion_id
+  const [copiar, setCopiar] = useState(false);
+  const [ligando, setLigando] = useState(null);
+  const [error, setError] = useState("");
+  const [filtro, setFiltro] = useState("propuestas");
+
+  useEffect(() => { companiasConDrive().then((s) => setHabilitada(s.has(unidad))); setFilas(null); }, [unidad]);
+
+  const escanear = async () => {
+    setError(""); setFilas(null); setLigando(null);
+    try {
+      setAvance("Leyendo los meses…");
+      const { meses } = await invocarDrive({ accion: "meses", unidad });
+      const entradas = []; let ligadas = [];
+      for (const [i, m] of meses.entries()) {
+        setAvance(`Escaneando ${m.nombre}${m.anio !== 2026 ? " " + m.anio : ""} (${i + 1} de ${meses.length})…`);
+        const r = await invocarDrive({ accion: "escanear_mes", unidad, mes_id: m.id });
+        entradas.push(...r.entradas); ligadas = r.ligadas;
+      }
+      const res = cruzar({ entradas, ligadas, transacciones: transacciones.filter((t) => t.unidad_detectada === unidad), proveedores: proveedores.filter((p) => p.unidad === unidad), gruposZona });
+      setFilas(res);
+      setElegidas(Object.fromEntries(res.filter((f) => f.propuesta).map((f) => [f.clave, f.propuesta])));
+    } catch (e) { setError(e.message || String(e)); }
+    setAvance("");
+  };
+
+  const ligarElegidas = async () => {
+    const lista = Object.entries(elegidas).filter(([, tx]) => tx);
+    const usadas = new Set(); const dup = lista.filter(([, tx]) => (usadas.has(tx) ? true : (usadas.add(tx), false)));
+    if (dup.length) { setError("Elegiste la misma transacción para dos carpetas. Deja solo una."); return; }
+    const res = { total: lista.length, hechas: 0, ok: 0, fallas: [] };
+    setLigando({ ...res });
+    for (const [carpetaId, txId] of lista) {
+      try { await invocarDrive({ accion: "ligar", transaccion_id: txId, carpeta: carpetaId, copiar }); res.ok++; }
+      catch (e) { res.fallas.push({ carpetaId, error: e.message || String(e) }); }
+      res.hechas++; setLigando({ ...res });
+    }
+    const ok = new Set(lista.map(([c]) => c).filter((c) => !res.fallas.some((f) => f.carpetaId === c)));
+    setFilas((prev) => prev.filter((f) => !ok.has(f.clave)));
+    setElegidas((prev) => Object.fromEntries(Object.entries(prev).filter(([c]) => !ok.has(c))));
+  };
+
+  if (habilitada === false) {
+    return <div style={{ fontSize: 12.5, color: T.textFaint, padding: 16 }}>{unidad} todavía no tiene configurada su carpeta de Programaciones de Pago en Drive.</div>;
+  }
+  const visibles = (filas || []).filter((f) => filtro === "todas" || (filtro === "propuestas" ? !!f.propuesta : !f.propuesta));
+  const nElegidas = Object.values(elegidas).filter(Boolean).length;
+  const th = { textAlign: "left", padding: "6px 8px", fontSize: 10.5, color: T.textFaint, textTransform: "uppercase", letterSpacing: "0.05em", borderBottom: `1px solid ${T.border}`, whiteSpace: "nowrap" };
+  const td = { padding: "6px 8px", borderBottom: `1px solid ${T.borderSoft}`, fontSize: 12, verticalAlign: "top" };
+
+  return (
+    <div style={{ background: T.panel, border: `1px solid ${T.border}`, borderRadius: 10, padding: 16 }}>
+      <div style={{ fontSize: 15, fontWeight: 700 }}>Carpetas en Drive</div>
+      <div style={{ fontSize: 12, color: T.textDim, margin: "4px 0 12px", lineHeight: 1.5 }}>
+        Recorre "Programaciones de Pago {unidad}" y propone a qué transacción corresponde cada carpeta que ya existe
+        (por día, región, proveedor y concepto). Revisa y liga las que estén bien; nada se liga solo.
+      </div>
+      <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap", marginBottom: 12 }}>
+        <Button onClick={escanear} disabled={!!avance || !!(ligando && ligando.hechas < ligando.total)}>{avance ? "Escaneando…" : filas ? "Volver a escanear" : "Escanear Drive"}</Button>
+        {avance && <span style={{ fontSize: 12, color: T.textDim }}>{avance}</span>}
+        {filas && (
+          <>
+            {[["propuestas", "Con propuesta"], ["sin", "Sin propuesta"], ["todas", "Todas"]].map(([k, l]) => (
+              <Button key={k} variant={filtro === k ? "primary" : "ghost"} onClick={() => setFiltro(k)}>
+                {l} ({k === "todas" ? filas.length : filas.filter((f) => (k === "propuestas" ? !!f.propuesta : !f.propuesta)).length})
+              </Button>
+            ))}
+            <div style={{ flex: 1 }} />
+            <label style={{ fontSize: 12, display: "flex", gap: 6, alignItems: "center" }}>
+              <input type="checkbox" checked={copiar} onChange={(e) => setCopiar(e.target.checked)} />
+              Copiar también los archivos de la app
+            </label>
+            <Button onClick={ligarElegidas} disabled={!nElegidas || !!(ligando && ligando.hechas < ligando.total)}>Ligar seleccionadas ({nElegidas})</Button>
+          </>
+        )}
+      </div>
+      {error && <div style={{ color: T.red, fontSize: 12, marginBottom: 10 }}>{error}</div>}
+      {ligando && (
+        <div style={{ fontSize: 12, color: ligando.fallas.length ? T.amberDim : T.textDim, marginBottom: 10 }}>
+          {ligando.hechas < ligando.total ? `Ligando ${ligando.hechas} de ${ligando.total}…` : `${ligando.ok} de ${ligando.total} ligadas.`}
+          {ligando.fallas.map((f) => <div key={f.carpetaId}>· {f.error}</div>)}
+        </div>
+      )}
+      {filas && !visibles.length && <div style={{ fontSize: 12, color: T.textFaint, padding: "10px 0" }}>No hay carpetas en esta vista.</div>}
+      {filas && visibles.length > 0 && (
+        <div style={{ overflowX: "auto" }}>
+          <table style={{ width: "100%", borderCollapse: "collapse" }}>
+            <thead><tr><th style={th}>Carpeta en Drive</th><th style={th}>Transacción</th></tr></thead>
+            <tbody>
+              {visibles.map((f) => (
+                <tr key={f.clave}>
+                  <td style={{ ...td, width: "45%" }}>
+                    <a href={f.carpeta.url} target="_blank" rel="noreferrer" style={{ color: T.accent }}>📁 {f.ruta}</a>
+                    {f.carpeta.nivel === "proveedor" && f.archivos > 0 && (
+                      <div style={{ fontSize: 10.5, color: T.textFaint }}>{f.archivos} archivo(s) directo en la carpeta del proveedor</div>
+                    )}
+                  </td>
+                  <td style={td}>
+                    {!f.opciones.length ? (
+                      <span style={{ color: T.textFaint }}>No hay transacción de ese día, región y proveedor sin carpeta.</span>
+                    ) : (
+                      <select value={elegidas[f.clave] || ""} onChange={(e) => setElegidas((p) => ({ ...p, [f.clave]: e.target.value }))}
+                        style={{ width: "100%", padding: "5px 6px", borderRadius: 6, border: `1px solid ${T.border}`, background: T.panel, color: T.text, fontSize: 12 }}>
+                        <option value="">— No ligar —</option>
+                        {f.opciones.map(({ t, score }) => (
+                          <option key={t.id} value={t.id}>
+                            {t.folio_transaccion || "(sin folio)"} · {t.concepto_detallado || "sin concepto"} · {fmtMonto(t)}{score >= 0.5 ? " ✓" : ""}
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  );
+}

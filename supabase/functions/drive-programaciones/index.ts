@@ -245,7 +245,7 @@ async function sincronizar(sb: ReturnType<typeof createClient>, txId: string) {
 }
 
 /* Liga una carpeta existente (pegada como liga o id) a la transacción, si está dentro de la raíz. */
-async function ligar(sb: ReturnType<typeof createClient>, txId: string, carpetaTxt: string) {
+async function ligar(sb: ReturnType<typeof createClient>, txId: string, carpetaTxt: string, copiar = true, origen = "ligada") {
   const { tx, unidad, raiz } = await contexto(sb, txId);
   const id = (String(carpetaTxt).match(/folders\/([A-Za-z0-9_-]{10,})/) || String(carpetaTxt).match(/[?&]id=([A-Za-z0-9_-]{10,})/) || [null, String(carpetaTxt).trim()])[1];
   if (!id || !/^[A-Za-z0-9_-]{10,}$/.test(id)) throw new Falla("Esa liga no parece de una carpeta de Drive.");
@@ -266,9 +266,10 @@ async function ligar(sb: ReturnType<typeof createClient>, txId: string, carpetaT
   if (otra) throw new Falla("Esa carpeta ya está ligada a otra transacción.");
   const { error } = await sb.from("drive_prog_carpetas").upsert({
     transaccion_id: tx.id, unidad, carpeta_id: id, carpeta_url: m.webViewLink || `https://drive.google.com/drive/folders/${id}`,
-    ruta: nombres.join(" / "), origen: "ligada",
+    ruta: nombres.join(" / "), origen,
   });
   if (error) throw new Falla(`No se pudo guardar la liga: ${error.message}`);
+  if (!copiar) return { ok: true, transaccion_id: tx.id, carpeta_id: id, ruta: nombres.join(" / "), copiados: [], pendientes: [], errores: [] };
   return await sincronizar(sb, txId);
 }
 
@@ -292,6 +293,53 @@ async function candidatas(sb: ReturnType<typeof createClient>, txId: string) {
   };
 }
 
+/* ---------- Escaneo de lo que ya existe (para ligar carpetas hechas a mano) ---------- */
+async function enPool<T, R>(items: T[], n: number, fn: (x: T) => Promise<R>) {
+  const out: R[] = new Array(items.length); let i = 0;
+  await Promise.all(Array.from({ length: Math.min(n, items.length) }, async () => {
+    while (i < items.length) { const k = i++; out[k] = await fn(items[k]); }
+  }));
+  return out;
+}
+async function raizDe(sb: ReturnType<typeof createClient>, unidad: string) {
+  const { data: puede } = await sb.rpc("puede_editar_unidad", { u: unidad });
+  if (!puede) throw new Falla(`No tienes permiso de edición en ${unidad}.`);
+  const { data: par } = await sb.from("solicitudes_parametros").select("drive_prog_raiz").eq("unidad", unidad).maybeSingle();
+  const raiz = (par as { drive_prog_raiz?: string } | null)?.drive_prog_raiz;
+  if (!raiz) throw new Falla(`${unidad} todavía no tiene carpeta raíz de Programaciones de Pago configurada.`);
+  return raiz;
+}
+/* Meses disponibles: los "MM-MES" en la raíz (2026) y dentro de carpetas "AAAA". */
+async function meses(sb: ReturnType<typeof createClient>, unidad: string) {
+  const raiz = await raizDe(sb, unidad);
+  const out: { id: string; nombre: string; anio: number }[] = [];
+  for (const c of await hijas(unidad, raiz)) {
+    if (/^\d{2}-[A-ZÁÉÍÓÚ]{3}$/i.test(c.name)) out.push({ id: c.id, nombre: c.name, anio: 2026 });
+    else if (/^\d{4}$/.test(c.name)) {
+      for (const m of await hijas(unidad, c.id)) if (/^\d{2}-[A-ZÁÉÍÓÚ]{3}$/i.test(m.name)) out.push({ id: m.id, nombre: m.name, anio: Number(c.name) });
+    }
+  }
+  return { ok: true, meses: out.sort((a, b) => a.anio - b.anio || a.nombre.localeCompare(b.nombre)) };
+}
+/* Un mes: día / región / proveedor, con las subcarpetas de cada proveedor y cuántos archivos sueltos tiene. */
+async function escanearMes(sb: ReturnType<typeof createClient>, unidad: string, mesId: string) {
+  await raizDe(sb, unidad);
+  const dias = (await hijas(unidad, mesId)).filter((d) => /^\d{6}$/.test(d.name));
+  const regiones = (await enPool(dias, 6, async (d) => (await hijas(unidad, d.id)).map((r) => ({ dia: d, region: r })))).flat();
+  const provs = (await enPool(regiones, 6, async (x) => (await hijas(unidad, x.region.id)).map((p) => ({ ...x, prov: p })))).flat();
+  const entradas = await enPool(provs, 6, async (x) => {
+    const todo = await hijas(unidad, x.prov.id, false);
+    return {
+      dia: x.dia.name, region: x.region.name,
+      proveedor: { id: x.prov.id, nombre: x.prov.name, url: x.prov.webViewLink },
+      subcarpetas: todo.filter((f) => f.mimeType === FOLDER).map((f) => ({ id: f.id, nombre: f.name, url: f.webViewLink })),
+      archivos: todo.filter((f) => f.mimeType !== FOLDER).length,
+    };
+  });
+  const { data: ligadas } = await sb.from("drive_prog_carpetas").select("carpeta_id, transaccion_id").eq("unidad", unidad);
+  return { ok: true, entradas, ligadas: ligadas || [] };
+}
+
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: CORS });
   if (req.method !== "POST") return json({ error: "Método no permitido" }, 405);
@@ -302,12 +350,14 @@ Deno.serve(async (req) => {
   const { data: u } = await sb.auth.getUser();
   if (!u?.user) return json({ error: "Inicia sesión para usar esta función." }, 401);
 
-  let body: { accion?: string; transaccion_id?: string; transaccion_ids?: string[]; carpeta?: string };
+  let body: { accion?: string; transaccion_id?: string; transaccion_ids?: string[]; carpeta?: string; unidad?: string; mes_id?: string; copiar?: boolean };
   try { body = await req.json(); } catch { return json({ error: "Cuerpo inválido" }, 400); }
   try {
     switch (body.accion) {
       case "sincronizar": return json(await sincronizar(sb, body.transaccion_id!));
-      case "ligar": return json(await ligar(sb, body.transaccion_id!, body.carpeta || ""));
+      case "ligar": return json(await ligar(sb, body.transaccion_id!, body.carpeta || "", body.copiar !== false, body.copiar === false ? "escaneo" : "ligada"));
+      case "meses": return json(await meses(sb, body.unidad || ""));
+      case "escanear_mes": return json(await escanearMes(sb, body.unidad || "", body.mes_id || ""));
       case "candidatas": return json(await candidatas(sb, body.transaccion_id!));
       case "sincronizar_varias": {
         // Para el Reporte con Folio: una por una; las que no se pueden se reportan sin detener las demás.

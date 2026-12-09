@@ -398,8 +398,9 @@ const uid = () => {
 // MINOR = feature nueva, PATCH = fix/ajuste menor. Se muestra en el header de
 // la app y debe ir en el nombre del archivo que se comparte (App-v1.5.0.jsx).
 // ----------------------------------------------------------------------
-const APP_VERSION = "3.54.1";
+const APP_VERSION = "3.55.0";
 const CHANGELOG = [
+  { v: "3.55.0", desc: "Carpetas en Drive: nueva vista Arbol con Programaciones de Pago de la compania; se navega carpeta por carpeta (se lee al abrir), muestra archivos con tamano y fecha, liga para abrir en Drive y etiqueta con el folio en las carpetas ligadas a una transaccion. Escanear y ligar queda como segunda pestana." },
   { v: "3.54.1", desc: "Carpetas en Drive: si el escaneo no encuentra meses, dice que hay en la raiz (o si la cuenta conectada no la ve); acepta nombres de mes y dia con variaciones (12-Dic, 12 - DIC, 101226 algo)." },
   { v: "3.54.0", desc: "Archivo > Carpetas en Drive: escanea Programaciones de Pago de la compania y propone a que transaccion corresponde cada carpeta existente (dia, region, proveedor por ID SAE o nombre, y concepto); se revisa y se ligan las elegidas, con opcion de copiar los archivos de la app." },
   { v: "3.53.0", desc: "Carpetas en Google Drive (piloto OSB): en el detalle de la transaccion, Crear carpeta / Sincronizar archivos / Ligar carpeta existente en Programaciones de Pago (raiz / MM-MES / DDMMAA / Region / 00000-PROVEEDOR / Concepto, con carpeta del ano desde 2027). Al generar el Reporte con Folio se arman las carpetas del dia y se copian factura, XML, soportes, comprobante y los archivos de la Solicitud." },

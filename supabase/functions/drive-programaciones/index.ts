@@ -354,6 +354,52 @@ async function escanearMes(sb: ReturnType<typeof createClient>, unidad: string, 
   return { ok: true, entradas, ligadas: ligadas || [] };
 }
 
+/* ---------- Árbol: lista el contenido de una carpeta dentro de la raíz ---------- */
+async function listar(sb: ReturnType<typeof createClient>, unidad: string, carpetaId?: string) {
+  const raiz = await raizDe(sb, unidad);
+  const id = carpetaId || raiz;
+  if (id !== raiz) {
+    // Solo carpetas que cuelgan de la raíz de Programaciones de esta compañía.
+    let p = id, dentro = false;
+    for (let i = 0; i < 9 && p; i++) {
+      const m = await meta(unidad, p);
+      p = (m.parents || [])[0];
+      if (p === raiz) { dentro = true; break; }
+    }
+    if (!dentro) throw new Falla("Esa carpeta no está dentro de la raíz de Programaciones de Pago.");
+  }
+  const q = `'${esc(id)}' in parents and trashed=false`;
+  const items: { id: string; name: string; mimeType: string; webViewLink?: string; iconLink?: string; size?: string; modifiedTime?: string }[] = [];
+  let page = "";
+  do {
+    const d = await g(unidad, `${DRIVE}/files?${COMUN}&pageSize=1000&orderBy=folder,name&fields=nextPageToken,files(id,name,mimeType,webViewLink,iconLink,size,modifiedTime)&q=${encodeURIComponent(q)}${page ? "&pageToken=" + page : ""}`);
+    items.push(...(d.files || []));
+    page = d.nextPageToken || "";
+  } while (page);
+  const carpetas = items.filter((x) => x.mimeType === FOLDER).map((x) => x.id);
+  const ligadas: Record<string, { transaccion_id: string; folio: string; concepto: string }> = {};
+  if (carpetas.length) {
+    const { data } = await sb.from("drive_prog_carpetas").select("carpeta_id, transaccion_id").in("carpeta_id", carpetas);
+    const txIds = (data || []).map((x: { transaccion_id: string }) => x.transaccion_id);
+    const { data: txs } = txIds.length
+      ? await sb.from("transacciones").select("id, folio_transaccion, concepto_detallado").in("id", txIds)
+      : { data: [] };
+    const porId = new Map((txs || []).map((t: { id: string; folio_transaccion: string; concepto_detallado: string }) => [t.id, t]));
+    for (const x of (data || []) as { carpeta_id: string; transaccion_id: string }[]) {
+      const t = porId.get(x.transaccion_id) as { folio_transaccion?: string; concepto_detallado?: string } | undefined;
+      ligadas[x.carpeta_id] = { transaccion_id: x.transaccion_id, folio: t?.folio_transaccion || "", concepto: t?.concepto_detallado || "" };
+    }
+  }
+  return {
+    ok: true, carpeta_id: id, es_raiz: id === raiz,
+    items: items.map((x) => ({
+      id: x.id, nombre: x.name, carpeta: x.mimeType === FOLDER, mime: x.mimeType, url: x.webViewLink,
+      icono: x.iconLink, tamano: x.size ? Number(x.size) : null, modificado: x.modifiedTime || null,
+      ligada: ligadas[x.id] || null,
+    })),
+  };
+}
+
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: CORS });
   if (req.method !== "POST") return json({ error: "Método no permitido" }, 405);
@@ -371,6 +417,7 @@ Deno.serve(async (req) => {
       case "sincronizar": return json(await sincronizar(sb, body.transaccion_id!));
       case "ligar": return json(await ligar(sb, body.transaccion_id!, body.carpeta || "", body.copiar !== false, body.copiar === false ? "escaneo" : "ligada"));
       case "meses": return json(await meses(sb, body.unidad || ""));
+      case "listar": return json(await listar(sb, body.unidad || "", body.carpeta || undefined));
       case "escanear_mes": return json(await escanearMes(sb, body.unidad || "", body.mes_id || ""));
       case "candidatas": return json(await candidatas(sb, body.transaccion_id!));
       case "sincronizar_varias": {

@@ -214,6 +214,106 @@ function cruzar({ entradas, ligadas, transacciones, proveedores, gruposZona }) {
 
 const fmtMonto = (t) => `$${(Number(t.importe) || 0).toLocaleString("es-MX", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${t.moneda || "MXP"}`;
 
+/* ======================================================================
+   v3.55.0 — Árbol de "Programaciones de Pago <compañía>" en Drive.
+   Se carga por niveles: cada carpeta lee su contenido al abrirla.
+   ====================================================================== */
+const fmtTam = (b) => (b == null ? "" : b < 1024 ? `${b} B` : b < 1048576 ? `${(b / 1024).toFixed(0)} KB` : `${(b / 1048576).toFixed(1)} MB`);
+const fmtMod = (iso) => { if (!iso) return ""; const d = new Date(iso); return isNaN(d) ? "" : d.toLocaleDateString("es-MX", { day: "2-digit", month: "short", year: "2-digit" }); };
+
+function ArbolDrive({ unidad }) {
+  const [nodos, setNodos] = useState({});          // carpeta_id -> { cargando, items, error }
+  const [abiertas, setAbiertas] = useState(() => new Set());
+  const [raiz, setRaiz] = useState(null);
+  const [recarga, setRecarga] = useState(0);
+
+  const cargar = async (id) => {
+    setNodos((p) => ({ ...p, [id || "raiz"]: { ...(p[id || "raiz"] || {}), cargando: true, error: "" } }));
+    try {
+      const r = await invocarDrive({ accion: "listar", unidad, carpeta: id || "" });
+      if (!id) setRaiz(r.carpeta_id);
+      setNodos((p) => ({ ...p, [id || "raiz"]: { cargando: false, items: r.items, error: "" } }));
+    } catch (e) {
+      setNodos((p) => ({ ...p, [id || "raiz"]: { cargando: false, items: p[id || "raiz"]?.items || null, error: e.message || String(e) } }));
+    }
+  };
+  useEffect(() => { setNodos({}); setAbiertas(new Set()); setRaiz(null); cargar(null); }, [unidad, recarga]);
+
+  const alternar = (id) => {
+    setAbiertas((prev) => {
+      const n = new Set(prev);
+      if (n.has(id)) n.delete(id); else { n.add(id); if (!nodos[id]?.items) cargar(id); }
+      return n;
+    });
+  };
+
+  const Fila = ({ it, nivel }) => {
+    const abierta = abiertas.has(it.id);
+    const hijo = nodos[it.id];
+    return (
+      <>
+        <div style={{ display: "flex", alignItems: "center", gap: 6, padding: "3px 6px", paddingLeft: 6 + nivel * 18,
+                      borderRadius: 5, fontSize: 12.5, cursor: it.carpeta ? "pointer" : "default" }}
+          onClick={() => it.carpeta && alternar(it.id)}
+          onMouseEnter={(e) => { e.currentTarget.style.background = T.panelAlt; }}
+          onMouseLeave={(e) => { e.currentTarget.style.background = "transparent"; }}>
+          <span style={{ width: 12, color: T.textFaint, fontSize: 10, flexShrink: 0 }}>{it.carpeta ? (abierta ? "▼" : "▶") : ""}</span>
+          {it.icono ? <img src={it.icono} alt="" width={16} height={16} style={{ flexShrink: 0 }} /> : <span>{it.carpeta ? "📁" : "📄"}</span>}
+          <span style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontWeight: it.carpeta ? 600 : 400 }}>
+            {it.nombre}
+            {abierta && hijo?.items && <span style={{ fontWeight: 400, color: T.textFaint }}> · {hijo.items.length}</span>}
+          </span>
+          {it.ligada && (
+            <span title={it.ligada.concepto} style={{ fontSize: 10.5, padding: "1px 7px", borderRadius: 10, background: `${T.accent}22`, color: T.accent, fontWeight: 600, whiteSpace: "nowrap" }}>
+              {it.ligada.folio || "transacción"}
+            </span>
+          )}
+          {!it.carpeta && <span style={{ fontSize: 11, color: T.textFaint, whiteSpace: "nowrap" }}>{fmtTam(it.tamano)}</span>}
+          <span style={{ fontSize: 11, color: T.textFaint, width: 70, textAlign: "right", whiteSpace: "nowrap" }}>{fmtMod(it.modificado)}</span>
+          {it.url && (
+            <a href={it.url} target="_blank" rel="noreferrer" onClick={(e) => e.stopPropagation()} title="Abrir en Drive"
+              style={{ color: T.accent, textDecoration: "none", fontSize: 12, width: 16, textAlign: "center" }}>↗</a>
+          )}
+        </div>
+        {it.carpeta && abierta && (
+          hijo?.cargando && !hijo?.items
+            ? <div style={{ paddingLeft: 30 + nivel * 18, fontSize: 11.5, color: T.textFaint, padding: "3px 0 3px " + (30 + nivel * 18) + "px" }}>Cargando…</div>
+            : hijo?.error
+              ? <div style={{ fontSize: 11.5, color: T.red, padding: "3px 0 3px " + (30 + nivel * 18) + "px" }}>{hijo.error}</div>
+              : hijo?.items && !hijo.items.length
+                ? <div style={{ fontSize: 11.5, color: T.textFaint, fontStyle: "italic", padding: "3px 0 3px " + (30 + nivel * 18) + "px" }}>Vacía</div>
+                : (hijo?.items || []).map((h) => <Fila key={h.id} it={h} nivel={nivel + 1} />)
+        )}
+      </>
+    );
+  };
+
+  const r = nodos.raiz;
+  return (
+    <div>
+      <div style={{ display: "flex", gap: 8, alignItems: "center", marginBottom: 8 }}>
+        <span style={{ fontSize: 12, color: T.textDim, flex: 1 }}>
+          📁 <b>Programaciones de Pago {unidad}</b>
+          {raiz && <> · <a href={`https://drive.google.com/drive/folders/${raiz}`} target="_blank" rel="noreferrer" style={{ color: T.accent }}>abrir en Drive ↗</a></>}
+        </span>
+        {abiertas.size > 0 && <Button variant="ghost" onClick={() => setAbiertas(new Set())}>Contraer todo</Button>}
+        <Button variant="ghost" onClick={() => setRecarga((n) => n + 1)} disabled={r?.cargando}>{r?.cargando ? "Cargando…" : "Actualizar"}</Button>
+      </div>
+      {r?.error && <div style={{ color: T.red, fontSize: 12, marginBottom: 8 }}>{r.error}</div>}
+      {r?.cargando && !r?.items && <div style={{ fontSize: 12, color: T.textFaint, padding: 8 }}>Leyendo Drive…</div>}
+      {r?.items && (
+        <div style={{ border: `1px solid ${T.borderSoft}`, borderRadius: 8, padding: 4, maxHeight: "65vh", overflowY: "auto" }}>
+          {!r.items.length && <div style={{ fontSize: 12, color: T.textFaint, padding: 8 }}>La carpeta está vacía.</div>}
+          {r.items.map((it) => <Fila key={it.id} it={it} nivel={0} />)}
+        </div>
+      )}
+      <div style={{ fontSize: 11, color: T.textFaint, marginTop: 6 }}>
+        Las etiquetas azules marcan carpetas ligadas a una transacción (pasa el cursor para ver el concepto).
+      </div>
+    </div>
+  );
+}
+
 export function EscaneoDrivePanel({ unidad, transacciones = [], proveedores = [], gruposZona = {} }) {
   const [habilitada, setHabilitada] = useState(null);
   const [avance, setAvance] = useState("");
@@ -223,6 +323,7 @@ export function EscaneoDrivePanel({ unidad, transacciones = [], proveedores = []
   const [ligando, setLigando] = useState(null);
   const [error, setError] = useState("");
   const [filtro, setFiltro] = useState("propuestas");
+  const [vista, setVista] = useState("arbol");
 
   useEffect(() => { companiasConDrive().then((s) => setHabilitada(s.has(unidad))); setFilas(null); }, [unidad]);
 
@@ -274,7 +375,13 @@ export function EscaneoDrivePanel({ unidad, transacciones = [], proveedores = []
 
   return (
     <div style={{ background: T.panel, border: `1px solid ${T.border}`, borderRadius: 10, padding: 16 }}>
-      <div style={{ fontSize: 15, fontWeight: 700 }}>Carpetas en Drive</div>
+      <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+        <div style={{ fontSize: 15, fontWeight: 700, flex: 1 }}>Carpetas en Drive</div>
+        <Button variant={vista === "arbol" ? "primary" : "ghost"} onClick={() => setVista("arbol")}>Árbol</Button>
+        <Button variant={vista === "ligar" ? "primary" : "ghost"} onClick={() => setVista("ligar")}>Escanear y ligar</Button>
+      </div>
+      {vista === "arbol" && <div style={{ marginTop: 12 }}><ArbolDrive unidad={unidad} /></div>}
+      {vista === "ligar" && <>
       <div style={{ fontSize: 12, color: T.textDim, margin: "4px 0 12px", lineHeight: 1.5 }}>
         Recorre "Programaciones de Pago {unidad}" y propone a qué transacción corresponde cada carpeta que ya existe
         (por día, región, proveedor y concepto). Revisa y liga las que estén bien; nada se liga solo.
@@ -340,6 +447,7 @@ export function EscaneoDrivePanel({ unidad, transacciones = [], proveedores = []
           </table>
         </div>
       )}
+      </>}
     </div>
   );
 }

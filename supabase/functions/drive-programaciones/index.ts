@@ -1,6 +1,6 @@
 // drive-programaciones: crea y llena en Google Drive la carpeta de una
 // transacción dentro de "Programaciones de Pago <compañía>":
-//   raíz / [AAAA desde 2027] / MM - MES / DDMMAA / Región / 00000-PROVEEDOR / Concepto
+//   raíz / [AAAA desde 2027] / MM - MES / Pagos <CIA> DDMMAA / Región / 00000-PROVEEDOR / Concepto
 // y copia ahí sus archivos (factura, XML, soportes, cotización, comprobante y
 // los de su Solicitud). También liga una carpeta que alguien creó a mano.
 //
@@ -156,14 +156,58 @@ async function rutaEsperada(sb: ReturnType<typeof createClient>, tx: Tx, unidad:
   if (!concepto) faltan.push("concepto");
   if (faltan.length) return { faltan };
   const [a, m, d] = String(tx.dia).slice(0, 10).split("-");
+  const dia6 = `${d}${m}${a.slice(2)}`;
+  // Esquema único que crea la app (todas las compañías):
+  //   [AAAA desde 2027] / MM - MES / Pagos <CIA> DDMMAA / Región / 00000-PROVEEDOR / Concepto
+  // Al buscar se aceptan los formatos anteriores (ver resolverRuta).
   const niveles = [
     ...(Number(a) >= 2027 ? [a] : []),
     `${m} - ${MES_ABR[Number(m) - 1]}`,
-    `${d}${m}${a.slice(2)}`,
+    `Pagos ${unidad} ${dia6}`,
     region,
     `${sae.padStart(5, "0")}-${provNombre}`,
   ];
-  return { faltan, niveles, concepto };
+  return { faltan, niveles, concepto, anio: Number(a), mes: `${m} - ${MES_ABR[Number(m) - 1]}`, dia6, region, sae: Number(sae), provNombre };
+}
+
+/* Formatos anteriores que se aceptan al buscar:
+   - día: cualquier carpeta cuyo nombre contenga el DDMMAA ("101226", "Pagos OSB 101226")
+   - proveedor: por su número SAE, con guion o espacio ("00002 CTM", "3181- GUSTAVO…",
+     "REVISANDO (00325-ORACLE…)"), y también directo bajo el día cuando no hay región. */
+const saeDeNombre = (n: string) => { const m = String(n || "").match(/(\d{1,6})/); return m ? Number(m[1]) : NaN; };
+async function buscarDia(unidad: string, padre: string, dia6: string) {
+  return (await hijas(unidad, padre)).find((c) => (String(c.name).match(/\d{6}/) || [])[0] === dia6) || null;
+}
+async function buscarProveedor(unidad: string, padre: string, sae: number) {
+  return (await hijas(unidad, padre)).find((c) => saeDeNombre(c.name) === sae) || null;
+}
+type Ruta = { niveles: string[]; anio: number; mes: string; dia6: string; region: string; sae: number; provNombre: string };
+/* Recorre (y si crear=true, completa) la ruta hasta la carpeta del proveedor. */
+async function resolverRuta(unidad: string, raiz: string, r: Ruta, crear: boolean) {
+  const nombres: string[] = [];
+  const paso = async (padre: string, encontrada: { id: string; name: string } | null, nuevo: string) => {
+    if (encontrada) { nombres.push(encontrada.name); return encontrada.id; }
+    if (!crear) return null;
+    const c = await crearCarpeta(unidad, padre, nuevo); nombres.push(nuevo); return c.id as string;
+  };
+  let padre: string | null = raiz;
+  if (r.anio >= 2027) padre = await paso(padre, await buscarCarpetaFlexible(unidad, padre, String(r.anio)), String(r.anio));
+  if (!padre) return null;
+  padre = await paso(padre, await buscarCarpetaFlexible(unidad, padre, r.mes), r.mes);
+  if (!padre) return null;
+  padre = await paso(padre, await buscarDia(unidad, padre, r.dia6), r.niveles[r.niveles.length - 3]);
+  if (!padre) return null;
+  const reg = await buscarCarpetaFlexible(unidad, padre, r.region);
+  if (!reg) {
+    // Formato anterior sin región: el proveedor cuelga directo del día.
+    const viejo = await buscarProveedor(unidad, padre, r.sae);
+    if (viejo) { nombres.push(viejo.name); return { id: viejo.id as string, nombres }; }
+  }
+  padre = await paso(padre, reg, r.region);
+  if (!padre) return null;
+  padre = await paso(padre, await buscarProveedor(unidad, padre, r.sae), r.niveles[r.niveles.length - 1]);
+  if (!padre) return null;
+  return { id: padre, nombres };
 }
 
 async function asegurarCarpetaTx(sb: ReturnType<typeof createClient>, txId: string) {
@@ -178,8 +222,8 @@ async function asegurarCarpetaTx(sb: ReturnType<typeof createClient>, txId: stri
   }
   const r = await rutaEsperada(sb, tx, unidad);
   if (r.faltan.length) throw new Falla(`No se puede crear la carpeta: falta ${r.faltan.join(", ")}.`);
-  let padre = raiz;
-  for (const n of r.niveles!) padre = (await asegurarCarpeta(unidad, padre, n)).id;
+  const res = await resolverRuta(unidad, raiz, r as Ruta, true);
+  const padre = res!.id;
   // La de la transacción: si ya hay una con ese concepto y nadie la tiene ligada
   // (p. ej. la creó un compañero a mano), se usa esa; si está ligada a otra, "(2)", "(3)"…
   const existentes = await hijas(unidad, padre);
@@ -192,7 +236,7 @@ async function asegurarCarpetaTx(sb: ReturnType<typeof createClient>, txId: stri
     if (!ocupadas.has(e.id)) { carpeta = e; break; }
     n += 1; nombre = `${r.concepto} (${n})`;
   }
-  const ruta = [...r.niveles!, nombre].join(" / ");
+  const ruta = [...res!.nombres, nombre].join(" / ");
   const { error } = await sb.from("drive_prog_carpetas").upsert({
     transaccion_id: tx.id, unidad, carpeta_id: carpeta!.id,
     carpeta_url: carpeta!.webViewLink || `https://drive.google.com/drive/folders/${carpeta!.id}`, ruta, origen: "app",
@@ -286,17 +330,14 @@ async function candidatas(sb: ReturnType<typeof createClient>, txId: string) {
   const { tx, unidad, raiz } = await contexto(sb, txId);
   const r = await rutaEsperada(sb, tx, unidad);
   if (r.faltan.length) return { ok: true, faltan: r.faltan, carpetas: [] };
-  let padre = raiz;
-  for (const n of r.niveles!) {
-    const c = await buscarCarpetaFlexible(unidad, padre, n);
-    if (!c) return { ok: true, faltan: [], ruta: r.niveles!.join(" / "), carpetas: [] };
-    padre = c.id;
-  }
+  const res = await resolverRuta(unidad, raiz, r as Ruta, false);
+  if (!res) return { ok: true, faltan: [], ruta: r.niveles!.join(" / "), carpetas: [] };
+  const padre = res.id;
   const lista = await hijas(unidad, padre);
   const { data: ligadas } = await sb.from("drive_prog_carpetas").select("carpeta_id, transaccion_id").in("carpeta_id", lista.map((e) => e.id).concat(["-"]));
   const de = new Map((ligadas || []).map((x: { carpeta_id: string; transaccion_id: string }) => [x.carpeta_id, x.transaccion_id]));
   return {
-    ok: true, faltan: [], ruta: r.niveles!.join(" / "),
+    ok: true, faltan: [], ruta: res.nombres.join(" / "),
     carpetas: lista.map((e) => ({ id: e.id, nombre: e.name, url: e.webViewLink, ligada_a: de.get(e.id) || null })),
   };
 }
@@ -338,9 +379,15 @@ async function meses(sb: ReturnType<typeof createClient>, unidad: string) {
 /* Un mes: día / región / proveedor, con las subcarpetas de cada proveedor y cuántos archivos sueltos tiene. */
 async function escanearMes(sb: ReturnType<typeof createClient>, unidad: string, mesId: string) {
   await raizDe(sb, unidad);
-  const dias = (await hijas(unidad, mesId)).filter((d) => /^\s*\d{6}/.test(d.name));
-  const regiones = (await enPool(dias, 6, async (d) => (await hijas(unidad, d.id)).map((r) => ({ dia: d, region: r })))).flat();
-  const provs = (await enPool(regiones, 6, async (x) => (await hijas(unidad, x.region.id)).map((p) => ({ ...x, prov: p })))).flat();
+  const dias = (await hijas(unidad, mesId)).filter((d) => /\d{6}/.test(d.name));
+  const esProv = (n: string) => /^\s*(REVISANDO\s*\(\s*)?\d{1,6}/i.test(n);
+  type Nodo = { id: string; name: string; webViewLink?: string };
+  const bajoDia = (await enPool(dias, 6, async (d) => (await hijas(unidad, d.id)).map((c) => ({ dia: d, c })))).flat();
+  // Proveedor directo bajo el día = formato anterior sin región.
+  const provsDirectos = bajoDia.filter((x) => esProv(x.c.name)).map((x) => ({ dia: x.dia, region: { id: "", name: "" } as Nodo, prov: x.c }));
+  const regiones = bajoDia.filter((x) => !esProv(x.c.name)).map((x) => ({ dia: x.dia, region: x.c }));
+  const provsEnRegion = (await enPool(regiones, 6, async (x) => (await hijas(unidad, x.region.id)).map((p) => ({ ...x, prov: p })))).flat();
+  const provs = [...provsDirectos, ...provsEnRegion];
   const entradas = await enPool(provs, 6, async (x) => {
     const todo = await hijas(unidad, x.prov.id, false);
     return {
@@ -355,19 +402,39 @@ async function escanearMes(sb: ReturnType<typeof createClient>, unidad: string, 
 }
 
 /* ---------- Árbol: lista el contenido de una carpeta dentro de la raíz ---------- */
+/* Solo carpetas que cuelgan de la raíz de Programaciones de esta compañía. */
+async function verificarDentro(unidad: string, raiz: string, id: string) {
+  if (id === raiz) return;
+  let p = id;
+  for (let i = 0; i < 9 && p; i++) {
+    const m = await meta(unidad, p);
+    if (i === 0 && m.mimeType !== FOLDER) throw new Falla("Solo se puede subir a una carpeta.");
+    p = (m.parents || [])[0];
+    if (p === raiz) return;
+  }
+  throw new Falla("Esa carpeta no está dentro de la raíz de Programaciones de Pago.");
+}
+
+/* Sube un archivo (base64) a una carpeta dentro de la raíz. */
+async function subir(sb: ReturnType<typeof createClient>, unidad: string, carpetaId: string, nombre: string, mime: string, b64: string) {
+  const raiz = await raizDe(sb, unidad);
+  if (!carpetaId) throw new Falla("Falta la carpeta destino.");
+  await verificarDentro(unidad, raiz, carpetaId);
+  const limpio = limpiarNombre(nombre) || "archivo";
+  if (!b64) throw new Falla("El archivo llegó vacío.");
+  if (b64.length > 34_000_000) throw new Falla("El archivo es demasiado grande (máximo ~25 MB).");
+  const bin = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+  const fd = new FormData();
+  fd.append("metadata", new Blob([JSON.stringify({ name: limpio, parents: [carpetaId] })], { type: "application/json" }));
+  fd.append("file", new Blob([bin], { type: mime || "application/octet-stream" }), limpio);
+  const d = await g(unidad, `https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&supportsAllDrives=true&fields=id,name,webViewLink,size,modifiedTime,iconLink`, { method: "POST", body: fd });
+  return { ok: true, archivo: { id: d.id, nombre: d.name, url: d.webViewLink, tamano: d.size ? Number(d.size) : null, modificado: d.modifiedTime, icono: d.iconLink } };
+}
+
 async function listar(sb: ReturnType<typeof createClient>, unidad: string, carpetaId?: string) {
   const raiz = await raizDe(sb, unidad);
   const id = carpetaId || raiz;
-  if (id !== raiz) {
-    // Solo carpetas que cuelgan de la raíz de Programaciones de esta compañía.
-    let p = id, dentro = false;
-    for (let i = 0; i < 9 && p; i++) {
-      const m = await meta(unidad, p);
-      p = (m.parents || [])[0];
-      if (p === raiz) { dentro = true; break; }
-    }
-    if (!dentro) throw new Falla("Esa carpeta no está dentro de la raíz de Programaciones de Pago.");
-  }
+  await verificarDentro(unidad, raiz, id);
   const q = `'${esc(id)}' in parents and trashed=false`;
   const items: { id: string; name: string; mimeType: string; webViewLink?: string; iconLink?: string; size?: string; modifiedTime?: string }[] = [];
   let page = "";
@@ -410,7 +477,7 @@ Deno.serve(async (req) => {
   const { data: u } = await sb.auth.getUser();
   if (!u?.user) return json({ error: "Inicia sesión para usar esta función." }, 401);
 
-  let body: { accion?: string; transaccion_id?: string; transaccion_ids?: string[]; carpeta?: string; unidad?: string; mes_id?: string; copiar?: boolean };
+  let body: { accion?: string; transaccion_id?: string; transaccion_ids?: string[]; carpeta?: string; unidad?: string; mes_id?: string; copiar?: boolean; nombre?: string; mime?: string; contenido_base64?: string };
   try { body = await req.json(); } catch { return json({ error: "Cuerpo inválido" }, 400); }
   try {
     switch (body.accion) {
@@ -418,6 +485,7 @@ Deno.serve(async (req) => {
       case "ligar": return json(await ligar(sb, body.transaccion_id!, body.carpeta || "", body.copiar !== false, body.copiar === false ? "escaneo" : "ligada"));
       case "meses": return json(await meses(sb, body.unidad || ""));
       case "listar": return json(await listar(sb, body.unidad || "", body.carpeta || undefined));
+      case "subir": return json(await subir(sb, body.unidad || "", body.carpeta || "", body.nombre || "", body.mime || "", body.contenido_base64 || ""));
       case "escanear_mes": return json(await escanearMes(sb, body.unidad || "", body.mes_id || ""));
       case "candidatas": return json(await candidatas(sb, body.transaccion_id!));
       case "sincronizar_varias": {

@@ -4,7 +4,7 @@
      raíz / [AAAA desde 2027] / MM-MES / DDMMAA / Región / 00000-PROVEEDOR / Concepto
    crea lo que falte, liga la carpeta a la transacción y copia sus archivos.
    Por ahora solo las compañías con raíz configurada (OSB, piloto). */
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { supabase } from "../supabaseClient";
 import { T } from "../base/tema";
 import { Button, TextInput } from "../base/ui";
@@ -170,7 +170,7 @@ function parecido(a, b) {
   return c / Math.min(A.size, B.size);
 }
 const fechaDeCarpeta = (nombre) => {
-  const m = String(nombre || "").match(/^\s*(\d{2})(\d{2})(\d{2})/);
+  const m = String(nombre || "").match(/(\d{2})(\d{2})(\d{2})/);
   return m ? `20${m[3]}-${m[2]}-${m[1]}` : null;
 };
 
@@ -182,12 +182,14 @@ function cruzar({ entradas, ligadas, transacciones, proveedores, gruposZona }) {
   const filas = [];
   for (const e of entradas) {
     const fecha = fechaDeCarpeta(e.dia);
-    const m = String(e.proveedor.nombre).match(/^\s*(\d+)\s*-\s*(.*)$/);
+    // "00002-CTM", "00002 CTM", "3181- GUSTAVO…", "REVISANDO (00325-ORACLE…)"
+    const m = String(e.proveedor.nombre).match(/(\d{1,6})\s*[-\s]\s*([^)]*)/);
     const sae = m ? String(Number(m[1])) : "";
-    const provNombre = m ? m[2] : e.proveedor.nombre;
+    const provNombre = m ? m[2].trim() : e.proveedor.nombre;
     const delDia = transacciones.filter((t) => !t.cancelada_en && t.dia === fecha && !txLigadas.has(t.id));
     const candidatos = delDia.filter((t) => {
-      const regionOk = !t.zona || grupoDe(t.zona) === normTxt(e.region);
+      // Formato anterior sin nivel de región: no se filtra por región.
+      const regionOk = !e.region || !t.zona || grupoDe(t.zona) === normTxt(e.region);
       const p = provPorId.get(t.proveedor_id);
       const saeTx = p?.id_sae ? String(Number(String(p.id_sae).replace(/\D/g, "")) || "") : "";
       const provOk = (sae && saeTx && sae === saeTx) || parecido(provNombre, p?.nombre || t.proveedor) >= 0.6;
@@ -204,7 +206,7 @@ function cruzar({ entradas, ligadas, transacciones, proveedores, gruposZona }) {
       if (opciones.length === 1) propuesta = opciones[0].t.id;
       else if (opciones.length > 1 && opciones[0].score >= 0.5 && opciones[0].score > (opciones[1]?.score || 0)) propuesta = opciones[0].t.id;
       filas.push({
-        clave: h.id, carpeta: h, ruta: `${e.dia} / ${e.region} / ${e.proveedor.nombre}${h.nivel === "transacción" ? " / " + h.nombre : ""}`,
+        clave: h.id, carpeta: h, ruta: [e.dia, e.region, e.proveedor.nombre, h.nivel === "transacción" ? h.nombre : ""].filter(Boolean).join(" / "),
         fecha, region: e.region, archivos: e.archivos, opciones, propuesta,
       });
     }
@@ -239,6 +241,41 @@ function ArbolDrive({ unidad }) {
   };
   useEffect(() => { setNodos({}); setAbiertas(new Set()); setRaiz(null); cargar(null); }, [unidad, recarga]);
 
+  /* v3.56.0: subir archivos a una carpeta (botón ⬆ o arrastrando sobre la carpeta). */
+  const [subiendo, setSubiendo] = useState({});      // carpeta_id -> texto de avance / error
+  const [arrastre, setArrastre] = useState(null);    // carpeta_id con archivos encima
+  const inputRef = useRef(null);
+  const destinoRef = useRef(null);
+  const MAX_MB = 20;
+  const aBase64 = (f) => new Promise((ok, mal) => {
+    const r = new FileReader();
+    r.onload = () => ok(String(r.result).split(",")[1] || "");
+    r.onerror = () => mal(new Error(`No se pudo leer ${f.name}`));
+    r.readAsDataURL(f);
+  });
+  const subirA = async (id, archivos) => {
+    const lista = [...(archivos || [])];
+    if (!id || !lista.length) return;
+    const grandes = lista.filter((f) => f.size > MAX_MB * 1048576);
+    const buenos = lista.filter((f) => f.size <= MAX_MB * 1048576);
+    const fallas = grandes.map((f) => `${f.name}: pesa más de ${MAX_MB} MB`);
+    let hechos = 0;
+    for (const f of buenos) {
+      setSubiendo((p) => ({ ...p, [id]: `Subiendo ${hechos + 1} de ${buenos.length}: ${f.name}…` }));
+      try {
+        await invocarDrive({ accion: "subir", unidad, carpeta: id, nombre: f.name, mime: f.type, contenido_base64: await aBase64(f) });
+        hechos++;
+      } catch (e) { fallas.push(`${f.name}: ${e.message || e}`); }
+    }
+    setSubiendo((p) => ({ ...p, [id]: fallas.length
+      ? `⚠ ${hechos} subido(s); no se pudo: ${fallas.join("; ")}`
+      : `✓ ${hechos} archivo(s) subido(s)` }));
+    setTimeout(() => setSubiendo((p) => { const n = { ...p }; if (!String(n[id] || "").startsWith("⚠")) delete n[id]; return n; }), 6000);
+    setAbiertas((prev) => new Set(prev).add(id));
+    cargar(id);
+  };
+  const elegirArchivos = (id) => { destinoRef.current = id; if (inputRef.current) { inputRef.current.value = ""; inputRef.current.click(); } };
+
   const alternar = (id) => {
     setAbiertas((prev) => {
       const n = new Set(prev);
@@ -247,16 +284,24 @@ function ArbolDrive({ unidad }) {
     });
   };
 
-  const Fila = ({ it, nivel }) => {
+  const fila = (it, nivel) => {
     const abierta = abiertas.has(it.id);
     const hijo = nodos[it.id];
+    const encima = arrastre === it.id;
+    const soltar = it.carpeta ? {
+      onDragOver: (e) => { if ([...(e.dataTransfer?.types || [])].includes("Files")) { e.preventDefault(); e.stopPropagation(); if (arrastre !== it.id) setArrastre(it.id); } },
+      onDragLeave: (e) => { if (!e.currentTarget.contains(e.relatedTarget)) setArrastre((a) => (a === it.id ? null : a)); },
+      onDrop: (e) => { e.preventDefault(); e.stopPropagation(); setArrastre(null); subirA(it.id, e.dataTransfer.files); },
+    } : {};
     return (
-      <>
+      <div key={it.id}>
         <div style={{ display: "flex", alignItems: "center", gap: 6, padding: "3px 6px", paddingLeft: 6 + nivel * 18,
-                      borderRadius: 5, fontSize: 12.5, cursor: it.carpeta ? "pointer" : "default" }}
+                      borderRadius: 5, fontSize: 12.5, cursor: it.carpeta ? "pointer" : "default",
+                      outline: encima ? `2px dashed ${T.accent}` : "none", background: encima ? `${T.accent}18` : "transparent" }}
+          {...soltar}
           onClick={() => it.carpeta && alternar(it.id)}
-          onMouseEnter={(e) => { e.currentTarget.style.background = T.panelAlt; }}
-          onMouseLeave={(e) => { e.currentTarget.style.background = "transparent"; }}>
+          onMouseEnter={(e) => { if (!encima) e.currentTarget.style.background = T.panelAlt; }}
+          onMouseLeave={(e) => { if (!encima) e.currentTarget.style.background = "transparent"; }}>
           <span style={{ width: 12, color: T.textFaint, fontSize: 10, flexShrink: 0 }}>{it.carpeta ? (abierta ? "▼" : "▶") : ""}</span>
           {it.icono ? <img src={it.icono} alt="" width={16} height={16} style={{ flexShrink: 0 }} /> : <span>{it.carpeta ? "📁" : "📄"}</span>}
           <span style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontWeight: it.carpeta ? 600 : 400 }}>
@@ -270,11 +315,26 @@ function ArbolDrive({ unidad }) {
           )}
           {!it.carpeta && <span style={{ fontSize: 11, color: T.textFaint, whiteSpace: "nowrap" }}>{fmtTam(it.tamano)}</span>}
           <span style={{ fontSize: 11, color: T.textFaint, width: 70, textAlign: "right", whiteSpace: "nowrap" }}>{fmtMod(it.modificado)}</span>
+          {it.carpeta && (
+            <button type="button" title="Subir archivos a esta carpeta (también puedes arrastrarlos encima)"
+              onClick={(e) => { e.stopPropagation(); elegirArchivos(it.id); }}
+              style={{ border: "none", background: "transparent", color: T.textDim, cursor: "pointer", fontSize: 13, padding: "0 2px", width: 18 }}>⬆</button>
+          )}
           {it.url && (
             <a href={it.url} target="_blank" rel="noreferrer" onClick={(e) => e.stopPropagation()} title="Abrir en Drive"
               style={{ color: T.accent, textDecoration: "none", fontSize: 12, width: 16, textAlign: "center" }}>↗</a>
           )}
         </div>
+        {subiendo[it.id] && (
+          <div style={{ fontSize: 11.5, padding: "2px 0 2px " + (30 + nivel * 18) + "px",
+                        color: String(subiendo[it.id]).startsWith("⚠") ? T.amberDim : T.textDim }}>
+            {subiendo[it.id]}
+            {String(subiendo[it.id]).startsWith("⚠") && (
+              <button type="button" onClick={() => setSubiendo((p) => { const n = { ...p }; delete n[it.id]; return n; })}
+                style={{ marginLeft: 8, border: "none", background: "transparent", color: T.textFaint, cursor: "pointer" }}>✕</button>
+            )}
+          </div>
+        )}
         {it.carpeta && abierta && (
           hijo?.cargando && !hijo?.items
             ? <div style={{ paddingLeft: 30 + nivel * 18, fontSize: 11.5, color: T.textFaint, padding: "3px 0 3px " + (30 + nivel * 18) + "px" }}>Cargando…</div>
@@ -282,9 +342,9 @@ function ArbolDrive({ unidad }) {
               ? <div style={{ fontSize: 11.5, color: T.red, padding: "3px 0 3px " + (30 + nivel * 18) + "px" }}>{hijo.error}</div>
               : hijo?.items && !hijo.items.length
                 ? <div style={{ fontSize: 11.5, color: T.textFaint, fontStyle: "italic", padding: "3px 0 3px " + (30 + nivel * 18) + "px" }}>Vacía</div>
-                : (hijo?.items || []).map((h) => <Fila key={h.id} it={h} nivel={nivel + 1} />)
+                : (hijo?.items || []).map((h) => fila(h, nivel + 1))
         )}
-      </>
+      </div>
     );
   };
 
@@ -304,10 +364,13 @@ function ArbolDrive({ unidad }) {
       {r?.items && (
         <div style={{ border: `1px solid ${T.borderSoft}`, borderRadius: 8, padding: 4, maxHeight: "65vh", overflowY: "auto" }}>
           {!r.items.length && <div style={{ fontSize: 12, color: T.textFaint, padding: 8 }}>La carpeta está vacía.</div>}
-          {r.items.map((it) => <Fila key={it.id} it={it} nivel={0} />)}
+          {r.items.map((it) => fila(it, 0))}
         </div>
       )}
+      <input ref={inputRef} type="file" multiple style={{ display: "none" }}
+        onChange={(e) => subirA(destinoRef.current, e.target.files)} />
       <div style={{ fontSize: 11, color: T.textFaint, marginTop: 6 }}>
+        ⬆ sube archivos a esa carpeta; también puedes arrastrarlos desde tu computadora y soltarlos sobre la carpeta (máx. {MAX_MB} MB c/u).
         Las etiquetas azules marcan carpetas ligadas a una transacción (pasa el cursor para ver el concepto).
       </div>
     </div>

@@ -398,8 +398,9 @@ const uid = () => {
 // MINOR = feature nueva, PATCH = fix/ajuste menor. Se muestra en el header de
 // la app y debe ir en el nombre del archivo que se comparte (App-v1.5.0.jsx).
 // ----------------------------------------------------------------------
-const APP_VERSION = "3.57.0";
+const APP_VERSION = "3.58.0";
 const CHANGELOG = [
+  { v: "3.58.0", desc: "Aviso de ingreso: cuando alguien entra a la app, a todos los que la tienen abierta les aparece abajo a la derecha quien entro (y en que compania y pestana); se quita solo a los 7 segundos. No avisa por cambiar de pestana ni por abrir otra pestana de quien ya estaba." },
   { v: "3.57.0", desc: "Carpetas en Drive: esquema unico para todas las companias al crear (MM - MES / Pagos CIA DDMMAA / Region / 00000-PROVEEDOR / Concepto); al buscar y escanear acepta los formatos anteriores (dia con texto, proveedor con espacio o guion, REVISANDO (...), proveedor directo bajo el dia sin region)." },
   { v: "3.56.0", desc: "Carpetas en Drive > Arbol: subir archivos a cualquier carpeta con el boton de subir o arrastrandolos desde la computadora y soltandolos sobre la carpeta (varios a la vez, max. 20 MB c/u); la carpeta se abre y se actualiza al terminar." },
   { v: "3.55.0", desc: "Carpetas en Drive: nueva vista Arbol con Programaciones de Pago de la compania; se navega carpeta por carpeta (se lee al abrir), muestra archivos con tamano y fecha, liga para abrir en Drive y etiqueta con el folio en las carpetas ligadas a una transaccion. Escanear y ligar queda como segunda pestana." },
@@ -26046,9 +26047,15 @@ const NOMBRES_TAB_PRESENCIA = {
   solicitudes: "Solicitudes", contratos: "Contratos", herramientas: "Herramientas", catalogo: "Catálogo",
 };
 
-function usePresencia(session, perfil, unidad, tab) {
+function usePresencia(session, perfil, unidad, tab, alIngresar) {
   const [enLinea, setEnLinea] = useState([]);
   const canal = useRef(null);
+  /* v3.58.0: cuándo abrió ESTA pestaña la app. Se manda igual en cada anuncio
+     (aunque cambie de compañía o pestaña) para distinguir "acaba de entrar"
+     de "solo cambió de vista". */
+  const entroRef = useRef(new Date().toISOString());
+  const alIngresarRef = useRef(alIngresar);
+  alIngresarRef.current = alIngresar;
   const datos = { nombre: perfil?.nombre || session?.user?.email || "", unidad, tab };
   const datosRef = useRef(datos);
   datosRef.current = datos;
@@ -26068,19 +26075,57 @@ function usePresencia(session, perfil, unidad, tab) {
       lista.sort((a, b) => Number(b.soyYo) - Number(a.soyYo) || String(a.nombre).localeCompare(String(b.nombre)));
       setEnLinea(lista);
     });
-    ch.subscribe((estado) => {
-      if (estado === "SUBSCRIBED") ch.track({ ...datosRef.current, desde: new Date().toISOString() });
+    /* v3.58.0: aviso a todos cuando alguien entra a la app. Solo cuenta como
+       ingreso si esa persona no tenía ya otra pestaña abierta y su pestaña se
+       abrió hace menos de un minuto; los primeros segundos tras conectarse se
+       ignoran (ahí llegan como "join" todos los que ya estaban). */
+    let listo = false;
+    const t = setTimeout(() => { listo = true; }, 4000);
+    ch.on("presence", { event: "join" }, ({ key, currentPresences, newPresences }) => {
+      if (!listo || key === yo || (currentPresences && currentPresences.length)) return;
+      const m = (newPresences || [])[0] || {};
+      const reciente = m.entro && Date.now() - new Date(m.entro).getTime() < 60000;
+      if (reciente) alIngresarRef.current?.({ id: key, nombre: m.nombre || "Alguien", unidad: m.unidad, tab: m.tab });
     });
-    return () => { supabase.removeChannel(ch); canal.current = null; };
+    ch.subscribe((estado) => {
+      if (estado === "SUBSCRIBED") ch.track({ ...datosRef.current, entro: entroRef.current, desde: new Date().toISOString() });
+    });
+    return () => { clearTimeout(t); supabase.removeChannel(ch); canal.current = null; };
   }, [session?.user?.id]);
 
   // Al cambiar de compañía, de pestaña o de nombre, se vuelve a anunciar.
   useEffect(() => {
     const ch = canal.current;
-    if (ch && ch.state === "joined") ch.track({ ...datos, desde: new Date().toISOString() });
+    if (ch && ch.state === "joined") ch.track({ ...datos, entro: entroRef.current, desde: new Date().toISOString() });
   }, [datos.nombre, unidad, tab]);
 
   return enLinea;
+}
+
+/* v3.58.0: avisos de ingreso, abajo a la derecha; se van solos a los 7 s. */
+function AvisosIngreso({ avisos, cerrar }) {
+  if (!avisos.length) return null;
+  return (
+    <div style={{ position: "fixed", right: 18, bottom: 18, zIndex: 3000, display: "flex", flexDirection: "column", gap: 8, maxWidth: 340 }}>
+      {avisos.map((a) => (
+        <div key={a.clave} role="status"
+          style={{ background: T.panel, border: `1px solid ${T.border}`, borderLeft: `4px solid ${T.accent}`, borderRadius: 8,
+                   padding: "10px 12px", boxShadow: "0 6px 20px rgba(0,0,0,0.25)", display: "flex", gap: 10, alignItems: "flex-start" }}>
+          <span style={{ fontSize: 18, lineHeight: 1 }}>👋</span>
+          <div style={{ flex: 1, fontSize: 12.5, lineHeight: 1.45 }}>
+            <b>{a.nombre}</b> ingresó a la app
+            {(a.unidad || a.tab) && (
+              <div style={{ fontSize: 11, color: T.textFaint }}>
+                {[a.unidad, NOMBRES_TAB_PRESENCIA[a.tab] || a.tab].filter(Boolean).join(" · ")}
+              </div>
+            )}
+          </div>
+          <button type="button" onClick={() => cerrar(a.clave)} aria-label="Cerrar"
+            style={{ border: "none", background: "transparent", color: T.textFaint, cursor: "pointer", fontSize: 13 }}>✕</button>
+        </div>
+      ))}
+    </div>
+  );
 }
 
 function IndicadorEnLinea({ usuarios }) {
@@ -26341,7 +26386,13 @@ function AppPrincipal() {
      Entrada, sin que nadie las haya tomado. Se consulta solo el conteo (no
      las filas) al cambiar de compañía o de pestaña, al volver a la ventana y
      cada minuto: las SMI llegan del formulario público, sin avisar a la app. */
-  const enLinea = usePresencia(session, miPerfil, unidad, tab);
+  const [avisosIngreso, setAvisosIngreso] = useState([]);
+  const cerrarAvisoIngreso = (clave) => setAvisosIngreso((l) => l.filter((a) => a.clave !== clave));
+  const enLinea = usePresencia(session, miPerfil, unidad, tab, (u) => {
+    const clave = `${u.id}-${Date.now()}`;
+    setAvisosIngreso((l) => [...l.filter((a) => a.id !== u.id), { ...u, clave }].slice(-4));
+    setTimeout(() => cerrarAvisoIngreso(clave), 7000);
+  });
   const [avisosSmi, setAvisosSmiEstado] = useState(() => { try { return localStorage.getItem(CLAVE_AVISOS_SMI) === "1"; } catch { return false; } });
   const setAvisosSmi = (v) => { setAvisosSmiEstado(v); try { localStorage.setItem(CLAVE_AVISOS_SMI, v ? "1" : "0"); } catch { /* */ } };
   // Al dar clic en el aviso: a Solicitudes, en la compañía de esa SMI.
@@ -26522,6 +26573,7 @@ function AppPrincipal() {
         <div style={{ display: "flex", gap: 14, alignItems: "center" }}>
           <BotonAvisosSmi activo={avisosSmi} setActivo={setAvisosSmi} />
           <IndicadorEnLinea usuarios={enLinea} />
+          <AvisosIngreso avisos={avisosIngreso} cerrar={cerrarAvisoIngreso} />
           <span style={{ fontSize: 11.5, color: T.textFaint }}>
             {perfilesApi.rows.find((p) => p.id === session.user.id)?.nombre || session.user.email}
           </span>

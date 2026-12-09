@@ -29,6 +29,8 @@ function esperarLibrerias() {
     }).catch((err) => {
       // Sin red en ese momento: se reintenta la próxima vez que se pidan.
       promesaLibrerias = null;
+      // O se publicó una versión nueva con la pestaña abierta: se recarga una vez.
+      if (esFallaDeCarga(err)) recargarPorVersionNueva();
       throw new Error("No se pudieron descargar las herramientas de Excel y PDF. Revisa tu conexión e inténtalo de nuevo. (" + (err?.message || err) + ")");
     });
   }
@@ -46,6 +48,7 @@ import { useCollection } from "./useCollection";
 import { supabase } from "./supabaseClient";
 import { CarpetaDrivePanel, sincronizarCarpetas, companiasConDrive, EscaneoDrivePanel } from "./modulos/CarpetaDrive";
 import { CorreoProgramacionModal, CorreosConfigPanel, puedeEnviarCorreos } from "./modulos/CorreoProgramacion";
+import { esFallaDeCarga, recargarPorVersionNueva } from "./base/recarga";
 
 /* v3.52.0: la base común (tema, formatos, hooks y componentes pequeños) vive en src/base/. */
 import {
@@ -399,8 +402,9 @@ const uid = () => {
 // MINOR = feature nueva, PATCH = fix/ajuste menor. Se muestra en el header de
 // la app y debe ir en el nombre del archivo que se comparte (App-v1.5.0.jsx).
 // ----------------------------------------------------------------------
-const APP_VERSION = "3.61.0";
+const APP_VERSION = "3.61.1";
 const CHANGELOG = [
+  { v: "3.61.1", desc: "Si se publica una version nueva mientras la app esta abierta, la app se recarga sola una vez al fallar la carga de una herramienta (Separar/Unir PDF, Excel) en vez de mostrar error; el mensaje ahora dice que hay que recargar la pagina." },
   { v: "3.61.0", desc: "Correo: solo las cuentas remitentes de Catalogo > Correos (las de Paco) pueden enviar; para los demas usuarios el boton no aparece y la funcion lo rechaza." },
   { v: "3.60.0", desc: "Catalogo > Correos: por compania, remitente (su cuenta de Google), si el envio esta habilitado y los destinatarios (Para, CC, CCO) y saludo de la Programacion de Pagos. El correo de Programaciones toma esos datos y solo se envia si la compania esta habilitada (hoy solo OSB)." },
   { v: "3.59.0", desc: "Archivo > Programaciones de Pago: boton de correo en cada revision con fotografia. Arma el correo (Para, CC, CCO, asunto, saludo, mensaje, liga a la carpeta del dia en Drive, resumen por region y moneda con total) con vista previa, adjunta el Excel de la revision y lo envia por Gmail desde la cuenta conectada de la compania; recuerda destinatarios y marca las revisiones ya enviadas." },
@@ -24190,7 +24194,12 @@ const SUBS_HERRAMIENTAS = [
 let _pdfLibPromesa = null;
 const cargarPdfLib = () => {
   if (!_pdfLibPromesa) {
-    _pdfLibPromesa = import("pdf-lib").catch((e) => { _pdfLibPromesa = null; throw e; });
+    _pdfLibPromesa = import("pdf-lib").catch((e) => {
+      _pdfLibPromesa = null;
+      // Versión nueva publicada con la pestaña abierta: se recarga una vez.
+      if (esFallaDeCarga(e)) recargarPorVersionNueva();
+      throw e;
+    });
   }
   return _pdfLibPromesa;
 };
@@ -24201,7 +24210,7 @@ const MSG_PDF = {
   protegido: "Este PDF está protegido con contraseña o tiene restricciones. Ábrelo en tu computadora, guárdalo (o imprímelo como PDF) sin protección y vuelve a subirlo.",
   danado: "Este PDF está dañado o incompleto y no se puede leer. Pide que te lo vuelvan a enviar o descárgalo otra vez y vuelve a subirlo.",
   vacio: "Este PDF no tiene páginas. Revisa que sea el archivo correcto.",
-  sinLibreria: "No se pudo cargar la herramienta de PDF. Revisa tu conexión a internet y vuelve a abrir esta pestaña (o recarga la página).",
+  sinLibreria: "No se pudo cargar la herramienta de PDF. Casi siempre es porque se publicó una versión nueva de la app mientras la tenías abierta: recarga la página (Ctrl + Shift + R). Si sigue igual, revisa tu conexión a internet.",
 };
 
 const esArchivoPdf = (file) =>

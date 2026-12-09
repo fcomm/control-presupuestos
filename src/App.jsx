@@ -45,6 +45,7 @@ esperarLibrerias().catch(() => {});
 import { useCollection } from "./useCollection";
 import { supabase } from "./supabaseClient";
 import { CarpetaDrivePanel, sincronizarCarpetas, companiasConDrive, EscaneoDrivePanel } from "./modulos/CarpetaDrive";
+import { CorreoProgramacionModal, CorreosConfigPanel, puedeEnviarCorreos } from "./modulos/CorreoProgramacion";
 
 /* v3.52.0: la base común (tema, formatos, hooks y componentes pequeños) vive en src/base/. */
 import {
@@ -398,8 +399,11 @@ const uid = () => {
 // MINOR = feature nueva, PATCH = fix/ajuste menor. Se muestra en el header de
 // la app y debe ir en el nombre del archivo que se comparte (App-v1.5.0.jsx).
 // ----------------------------------------------------------------------
-const APP_VERSION = "3.58.0";
+const APP_VERSION = "3.61.0";
 const CHANGELOG = [
+  { v: "3.61.0", desc: "Correo: solo las cuentas remitentes de Catalogo > Correos (las de Paco) pueden enviar; para los demas usuarios el boton no aparece y la funcion lo rechaza." },
+  { v: "3.60.0", desc: "Catalogo > Correos: por compania, remitente (su cuenta de Google), si el envio esta habilitado y los destinatarios (Para, CC, CCO) y saludo de la Programacion de Pagos. El correo de Programaciones toma esos datos y solo se envia si la compania esta habilitada (hoy solo OSB)." },
+  { v: "3.59.0", desc: "Archivo > Programaciones de Pago: boton de correo en cada revision con fotografia. Arma el correo (Para, CC, CCO, asunto, saludo, mensaje, liga a la carpeta del dia en Drive, resumen por region y moneda con total) con vista previa, adjunta el Excel de la revision y lo envia por Gmail desde la cuenta conectada de la compania; recuerda destinatarios y marca las revisiones ya enviadas." },
   { v: "3.58.0", desc: "Aviso de ingreso: cuando alguien entra a la app, a todos los que la tienen abierta les aparece abajo a la derecha quien entro (y en que compania y pestana); se quita solo a los 7 segundos. No avisa por cambiar de pestana ni por abrir otra pestana de quien ya estaba." },
   { v: "3.57.0", desc: "Carpetas en Drive: esquema unico para todas las companias al crear (MM - MES / Pagos CIA DDMMAA / Region / 00000-PROVEEDOR / Concepto); al buscar y escanear acepta los formatos anteriores (dia con texto, proveedor con espacio o guion, REVISANDO (...), proveedor directo bajo el dia sin region)." },
   { v: "3.56.0", desc: "Carpetas en Drive > Arbol: subir archivos a cualquier carpeta con el boton de subir o arrastrandolos desde la computadora y soltandolos sobre la carpeta (varios a la vez, max. 20 MB c/u); la carpeta se abre y se actualiza al terminar." },
@@ -12811,7 +12815,20 @@ function FotoEnvioModal({ unidad, semanal, rev, revs, tieneFoto, titulo, onClose
   );
 }
 
-function EnviosRevisionesPanel({ unidad, vista = "semanal" }) {
+/* Botón de correo de una revisión: muestra si ya se mandó y a quién. */
+function BotonCorreoProg({ rev, correos, onClick }) {
+  const lista = correos[String(rev.id)] || [];
+  const titulo = lista.length
+    ? `Ya enviado ${lista.length} vez(es):\n` + lista.map((c) => `${formatFechaHora(c.enviado_en)} → ${c.para}`).join("\n")
+    : "Enviar esta programación por correo";
+  return (
+    <Button variant="ghost" onClick={onClick} title={titulo}>
+      ✉{lista.length ? <span style={{ fontSize: 10.5, marginLeft: 3, color: T.green || T.accent }}>✓{lista.length > 1 ? lista.length : ""}</span> : null}
+    </Button>
+  );
+}
+
+function EnviosRevisionesPanel({ unidad, vista = "semanal", gruposZona = {} }) {
   /* v3.50.0: paginado en el servidor, 10 semanas/días por página. Se lee el
      resumen (v_envios_resumen, 78-v-envios-resumen.sql) solo de la página
      visible y después las revisiones y fotografías de esos 10; no se trae el
@@ -12820,6 +12837,13 @@ function EnviosRevisionesPanel({ unidad, vista = "semanal" }) {
   const semanal = vista === "semanal";
   const [conFoto, setConFoto] = useState(() => new Set());
   const [viendo, setViendo] = useState(null);
+  /* v3.59.0: correo de una Programación de Pagos y los que ya se mandaron. */
+  const [correoDe, setCorreoDe] = useState(null);
+  const [correos, setCorreos] = useState({});   // envio_id -> [{para, enviado_en}]
+  const [recargaCorreos, setRecargaCorreos] = useState(0);
+  // v3.61.0: el botón de correo solo lo ven las cuentas remitentes (Catálogo › Correos).
+  const [puedeCorreo, setPuedeCorreo] = useState(false);
+  useEffect(() => { puedeEnviarCorreos().then(setPuedeCorreo); }, []);
   const [grupos, setGrupos] = useState([]);
   const [total, setTotal] = useState(0);
   const [totalRevs, setTotalRevs] = useState(0);
@@ -12868,6 +12892,13 @@ function EnviosRevisionesPanel({ unidad, vista = "semanal" }) {
           : await supabase.from("envios_pagos").select("id", { count: "exact", head: true }).eq("unidad", unidad);
         if (!vivo) return;
         setGrupos(gs); setTotal(res.count || 0); setConFoto(ids); setTotalRevs(cnt.count || 0);
+        if (!semanal && revs.length) {
+          const { data: ce } = await supabase.from("correos_enviados").select("referencia_id, para, enviado_en")
+            .eq("tipo", "programacion_pagos").in("referencia_id", revs.map((r) => String(r.id))).order("enviado_en", { ascending: false });
+          const mapa = {};
+          (ce || []).forEach((c) => { (mapa[c.referencia_id] = mapa[c.referencia_id] || []).push(c); });
+          if (vivo) setCorreos(mapa);
+        }
       } catch (e) { if (vivo) setError(e.message || String(e)); }
       if (vivo) setCargando(false);
     })();
@@ -12935,7 +12966,10 @@ function EnviosRevisionesPanel({ unidad, vista = "semanal" }) {
                       <td style={tdN}>{importeDe(g.ult)}</td>
                       <td style={td} onClick={(e) => e.stopPropagation()}>
                         {conFoto.has(String(g.ult.id))
-                          ? <Button variant="ghost" onClick={() => setViendo({ rev: g.ult, g })}>Ver {etiquetaRev(g.ult)}</Button>
+                          ? <span style={{ display: "inline-flex", gap: 4, alignItems: "center" }}>
+                              <Button variant="ghost" onClick={() => setViendo({ rev: g.ult, g })}>Ver {etiquetaRev(g.ult)}</Button>
+                              {!semanal && puedeCorreo && <BotonCorreoProg rev={g.ult} correos={correos} onClick={() => setCorreoDe(g.ult)} />}
+                            </span>
                           : <span style={{ fontSize: 11, color: T.textFaint }}>Sin detalle guardado</span>}
                       </td>
                     </tr>
@@ -12950,7 +12984,10 @@ function EnviosRevisionesPanel({ unidad, vista = "semanal" }) {
                         <td style={{ ...tdN, color: T.textDim }}>{importeDe(r)}</td>
                         <td style={td}>
                           {conFoto.has(String(r.id))
-                            ? <Button variant="ghost" onClick={() => setViendo({ rev: r, g })}>Ver</Button>
+                            ? <span style={{ display: "inline-flex", gap: 4, alignItems: "center" }}>
+                                <Button variant="ghost" onClick={() => setViendo({ rev: r, g })}>Ver</Button>
+                                {!semanal && puedeCorreo && <BotonCorreoProg rev={r} correos={correos} onClick={() => setCorreoDe(r)} />}
+                              </span>
                             : <span style={{ fontSize: 11, color: T.textFaint }}>Sin detalle guardado</span>}
                         </td>
                       </tr>
@@ -12974,6 +13011,10 @@ function EnviosRevisionesPanel({ unidad, vista = "semanal" }) {
       {viendo && (
         <FotoEnvioModal unidad={unidad} semanal={semanal} rev={viendo.rev} revs={viendo.g.revs}
           tieneFoto={(r) => conFoto.has(String(r.id))} titulo={tituloDe(viendo.g)} onClose={() => setViendo(null)} />
+      )}
+      {correoDe && (
+        <CorreoProgramacionModal unidad={unidad} envio={correoDe} gruposZona={gruposZona}
+          onClose={() => setCorreoDe(null)} onEnviado={() => setRecarga((n) => n + 1)} />
       )}
     </Panel>
   );
@@ -15583,7 +15624,7 @@ function TransaccionesTab({ unidad, unidades, partidas, partidasApi, transaccion
                 cuentas={cuentasApi.rows} transaccionesApi={transaccionesApi} transacciones={transUnidad} />
             </SeccionIoLazy>
             {seccionIo === "envios-sem" && <EnviosRevisionesPanel unidad={unidad} vista="semanal" />}
-            {seccionIo === "envios-dia" && <EnviosRevisionesPanel unidad={unidad} vista="diario" />}
+            {seccionIo === "envios-dia" && <EnviosRevisionesPanel unidad={unidad} vista="diario" gruposZona={gruposZona} />}
             {seccionIo === "drive" && (
               <EscaneoDrivePanel unidad={unidad} transacciones={transUnidad} proveedores={proveedoresApi.rows} gruposZona={gruposZona} />
             )}
@@ -18361,6 +18402,7 @@ const SUBS_CATALOGO = [
   { id: "zonas", label: "Zonas" },
   { id: "proveedores", label: "Proveedores" },
   { id: "solicitudes", label: "Solicitudes de Pago" },
+  { id: "correos", label: "Correos" },
   { id: "usuarios", label: "Usuarios", soloAdmin: true },
 ];
 
@@ -23460,6 +23502,7 @@ function CatalogoTab({ unidad, unidades, proyectosApi, zonasApi, rubrosApi, cate
         <ProveedoresPanel unidad={unidad} proveedoresApi={proveedoresApi} cuentasApi={cuentasApi} perfilesApi={perfilesApi} listasSat={listasSat} />
       )}
       {sub === "solicitudes" && <ConfigCompaniaPanel unidad={unidad} />}
+      {sub === "correos" && <CorreosConfigPanel unidad={unidad} esAdmin={esAdmin} />}
       {sub === "usuarios" && esAdmin && <UsuariosPanel perfilesApi={perfilesApi} session={session} />}
     </div>
   );

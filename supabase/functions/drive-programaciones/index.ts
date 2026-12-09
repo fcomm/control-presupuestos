@@ -467,6 +467,99 @@ async function listar(sb: ReturnType<typeof createClient>, unidad: string, carpe
   };
 }
 
+/* ---------- Correo (Gmail) ---------- */
+/* La carpeta del día de pago (para la liga de "Soportes" del correo), sin crear nada. */
+async function carpetaDia(sb: ReturnType<typeof createClient>, unidad: string, fecha: string) {
+  const raiz = await raizDe(sb, unidad);
+  const [a, m, d] = String(fecha).slice(0, 10).split("-");
+  if (!a || !m || !d) throw new Falla("Fecha inválida.");
+  let padre: { id: string; name: string } | null = { id: raiz, name: "" };
+  if (Number(a) >= 2027) padre = await buscarCarpetaFlexible(unidad, padre.id, a);
+  if (padre) padre = await buscarCarpetaFlexible(unidad, padre.id, `${m} - ${MES_ABR[Number(m) - 1]}`);
+  const dia = padre ? await buscarDia(unidad, padre.id, `${d}${m}${a.slice(2)}`) : null;
+  return { ok: true, carpeta: dia ? { id: dia.id, nombre: dia.name, url: (dia as { webViewLink?: string }).webViewLink || `https://drive.google.com/drive/folders/${dia.id}` } : null };
+}
+
+const b64Utf8 = (s: string) => { const b = new TextEncoder().encode(s); let x = ""; for (let i = 0; i < b.length; i += 0x8000) x += String.fromCharCode(...b.subarray(i, i + 0x8000)); return btoa(x); };
+const encabezado = (s: string) => (/^[\x20-\x7e]*$/.test(s) ? s : `=?UTF-8?B?${b64Utf8(s)}?=`);
+const partir76 = (s: string) => s.replace(/(.{76})/g, "$1\r\n");
+const listaCorreos = (s?: string) => String(s || "").split(/[,;\s]+/).map((x) => x.trim()).filter(Boolean);
+
+/* Solo pueden enviar las cuentas remitentes (las de Paco en cada compañía,
+   Catálogo › Correos): el resto de los usuarios no envía correos. */
+async function verificarPuedeEnviar(sb: ReturnType<typeof createClient>, email: string) {
+  const { data } = await sb.from("solicitudes_parametros").select("correo_remitente");
+  const permitidos = new Set((data || []).map((r: { correo_remitente?: string }) => String(r.correo_remitente || "").trim().toLowerCase()).filter(Boolean));
+  if (!permitidos.has(String(email || "").trim().toLowerCase())) {
+    throw new Falla("Tu usuario no tiene permiso para enviar correos desde la app.");
+  }
+}
+
+async function enviarCorreo(sb: ReturnType<typeof createClient>, body: {
+  unidad?: string; para?: string; cc?: string; cco?: string; asunto?: string; html?: string;
+  adjunto?: { nombre: string; mime: string; base64: string } | null; referencia_id?: string; tipo?: string;
+}) {
+  const unidad = body.unidad || "";
+  await raizDe(sb, unidad); // valida permiso de edición en la compañía
+  // Catálogo › Correos: remitente y si el envío está habilitado para la compañía.
+  const { data: cfg } = await sb.from("solicitudes_parametros").select("correo_remitente, correo_envio_habilitado").eq("unidad", unidad).maybeSingle();
+  const remitente = String((cfg as { correo_remitente?: string } | null)?.correo_remitente || "").trim();
+  if (!(cfg as { correo_envio_habilitado?: boolean } | null)?.correo_envio_habilitado) {
+    throw new Falla(`El envío de correo de ${unidad} está deshabilitado (Catálogo › Correos): falta conectar la cuenta ${remitente || "de la compañía"}.`);
+  }
+  const para = listaCorreos(body.para), cc = listaCorreos(body.cc), cco = listaCorreos(body.cco);
+  const malos = [...para, ...cc, ...cco].filter((c) => !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(c));
+  if (!para.length) throw new Falla("Falta al menos un destinatario en Para.");
+  if (malos.length) throw new Falla(`Correo(s) con formato inválido: ${malos.join(", ")}`);
+  const asunto = String(body.asunto || "").trim() || "(sin asunto)";
+  const limite = "mix_" + crypto.randomUUID().replace(/-/g, "");
+  const lineas = [
+    ...(remitente ? [`From: ${remitente}`] : []),
+    `To: ${para.join(", ")}`,
+    ...(cc.length ? [`Cc: ${cc.join(", ")}`] : []),
+    ...(cco.length ? [`Bcc: ${cco.join(", ")}`] : []),
+    `Subject: ${encabezado(asunto)}`,
+    "MIME-Version: 1.0",
+    `Content-Type: multipart/mixed; boundary="${limite}"`,
+    "",
+    `--${limite}`,
+    "Content-Type: text/html; charset=UTF-8",
+    "Content-Transfer-Encoding: base64",
+    "",
+    partir76(b64Utf8(String(body.html || ""))),
+  ];
+  if (body.adjunto?.base64) {
+    const nom = limpiarNombre(body.adjunto.nombre || "adjunto");
+    lineas.push(
+      `--${limite}`,
+      `Content-Type: ${body.adjunto.mime || "application/octet-stream"}; name="${encabezado(nom)}"`,
+      `Content-Disposition: attachment; filename="${encabezado(nom)}"`,
+      "Content-Transfer-Encoding: base64",
+      "",
+      partir76(body.adjunto.base64.replace(/\s+/g, "")),
+    );
+  }
+  lineas.push(`--${limite}--`, "");
+  const raw = b64Utf8(lineas.join("\r\n")).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  const tk = await tokenDe(unidad);
+  const r = await fetch("https://gmail.googleapis.com/gmail/v1/users/me/messages/send", {
+    method: "POST", headers: { Authorization: `Bearer ${tk}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ raw }),
+  });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) {
+    const msg = d?.error?.message || `Error ${r.status}`;
+    throw new Falla(/insufficient|scope/i.test(msg)
+      ? `La cuenta de Google conectada para ${unidad} no tiene permiso para enviar correo (gmail.send). Hay que volver a autorizarla con ese permiso.`
+      : `Gmail: ${msg}`);
+  }
+  await sb.from("correos_enviados").insert({
+    unidad, tipo: body.tipo || "programacion_pagos", referencia_id: body.referencia_id || null,
+    para: para.join(", "), cc: cc.join(", ") || null, cco: cco.join(", ") || null, asunto, gmail_id: d.id || null,
+  });
+  return { ok: true, id: d.id };
+}
+
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: CORS });
   if (req.method !== "POST") return json({ error: "Método no permitido" }, 405);
@@ -477,7 +570,8 @@ Deno.serve(async (req) => {
   const { data: u } = await sb.auth.getUser();
   if (!u?.user) return json({ error: "Inicia sesión para usar esta función." }, 401);
 
-  let body: { accion?: string; transaccion_id?: string; transaccion_ids?: string[]; carpeta?: string; unidad?: string; mes_id?: string; copiar?: boolean; nombre?: string; mime?: string; contenido_base64?: string };
+  // deno-lint-ignore no-explicit-any
+  let body: any;
   try { body = await req.json(); } catch { return json({ error: "Cuerpo inválido" }, 400); }
   try {
     switch (body.accion) {
@@ -486,6 +580,8 @@ Deno.serve(async (req) => {
       case "meses": return json(await meses(sb, body.unidad || ""));
       case "listar": return json(await listar(sb, body.unidad || "", body.carpeta || undefined));
       case "subir": return json(await subir(sb, body.unidad || "", body.carpeta || "", body.nombre || "", body.mime || "", body.contenido_base64 || ""));
+      case "carpeta_dia": return json(await carpetaDia(sb, body.unidad || "", body.fecha || ""));
+      case "enviar_correo": await verificarPuedeEnviar(sb, u.user.email || ""); return json(await enviarCorreo(sb, body));
       case "escanear_mes": return json(await escanearMes(sb, body.unidad || "", body.mes_id || ""));
       case "candidatas": return json(await candidatas(sb, body.transaccion_id!));
       case "sincronizar_varias": {

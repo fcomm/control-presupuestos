@@ -477,6 +477,44 @@ async function listar(sb: ReturnType<typeof createClient>, unidad: string, carpe
   };
 }
 
+/* v3.65.0: buscar carpetas/archivos por nombre dentro de la raíz (Drive busca por palabra que empieza con el texto). */
+async function buscar(sb: ReturnType<typeof createClient>, unidad: string, texto: string) {
+  const raiz = await raizDe(sb, unidad);
+  const t = String(texto || "").replace(/['\\]/g, " ").trim().slice(0, 60);
+  if (t.length < 2) return { ok: true, resultados: [] };
+  const q = `name contains '${esc(t)}' and trashed=false`;
+  const d = await g(unidad, `${DRIVE}/files?${COMUN}&pageSize=60&fields=files(id,name,mimeType,parents,webViewLink,iconLink,size,modifiedTime)&q=${encodeURIComponent(q)}`);
+  const cache = new Map<string, { nombre: string; padre: string | null }>();
+  const subir = async (id: string) => {
+    if (!cache.has(id)) {
+      try { const m = await meta(unidad, id); cache.set(id, { nombre: m.name, padre: (m.parents || [])[0] || null }); }
+      catch { cache.set(id, { nombre: "", padre: null }); }
+    }
+    return cache.get(id)!;
+  };
+  // deno-lint-ignore no-explicit-any
+  const files: any[] = d.files || [];
+  const res = await enPool(files, 6, async (f) => {
+    const ruta: { id: string; nombre: string }[] = [];
+    let p: string | null = (f.parents || [])[0] || null;
+    for (let i = 0; i < 9 && p; i++) {
+      if (p === raiz) return { f, ruta: ruta.reverse() };
+      const m = await subir(p);
+      ruta.push({ id: p, nombre: m.nombre });
+      p = m.padre;
+    }
+    return null;
+  });
+  const dentro = res.filter(Boolean).slice(0, 30) as { f: any; ruta: { id: string; nombre: string }[] }[];
+  return {
+    ok: true,
+    resultados: dentro.map(({ f, ruta }) => ({
+      id: f.id, nombre: f.name, carpeta: f.mimeType === FOLDER, url: f.webViewLink, icono: f.iconLink,
+      tamano: f.size ? Number(f.size) : null, modificado: f.modifiedTime || null, ruta,
+    })),
+  };
+}
+
 /* ---------- Correo (Gmail) ---------- */
 /* La carpeta del día de pago (para la liga de "Soportes" del correo), sin crear nada. */
 async function carpetaDia(sb: ReturnType<typeof createClient>, unidad: string, fecha: string) {
@@ -589,6 +627,7 @@ Deno.serve(async (req) => {
       case "ligar": return json(await ligar(sb, body.transaccion_id!, body.carpeta || "", body.copiar !== false, body.copiar === false ? "escaneo" : "ligada"));
       case "meses": return json(await meses(sb, body.unidad || ""));
       case "listar": return json(await listar(sb, body.unidad || "", body.carpeta || undefined));
+      case "buscar": return json(await buscar(sb, body.unidad || "", body.texto || ""));
       case "subir": return json(await subir(sb, body.unidad || "", body.carpeta || "", body.nombre || "", body.mime || "", body.contenido_base64 || ""));
       case "carpeta_dia": return json(await carpetaDia(sb, body.unidad || "", body.fecha || ""));
       case "enviar_correo": await verificarPuedeEnviar(sb, u.user.email || ""); return json(await enviarCorreo(sb, body));

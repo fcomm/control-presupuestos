@@ -402,8 +402,9 @@ const uid = () => {
 // MINOR = feature nueva, PATCH = fix/ajuste menor. Se muestra en el header de
 // la app y debe ir en el nombre del archivo que se comparte (App-v1.5.0.jsx).
 // ----------------------------------------------------------------------
-const APP_VERSION = "3.64.0";
+const APP_VERSION = "3.65.0";
 const CHANGELOG = [
+  { v: "3.65.0", desc: "Carpetas en Drive: explorador de dos paneles (carpetas a la izquierda, contenido a la derecha), ruta navegable, buscador en Drive, filas más grandes y zona para soltar archivos." },
   { v: "3.64.0", desc: "Carpetas en Drive: en Escanear y ligar el árbol queda visible en un recuadro debajo (sin reconstruirse), con botón para ocultarlo." },
   { v: "3.63.0", desc: "Carpeta en Drive (detalle de la transaccion): Cambiar carpeta para ligarla a mano a otra carpeta (eligiendola de las del proveedor o pegando su liga), con opcion de copiar los archivos, y Desligar (no borra nada en Drive)." },
   { v: "3.62.0", desc: "Carpetas en Drive > Escanear y ligar: herramientas para depurar. Diagnostico por carpeta (transaccion repetida, sin transaccion, varias opciones, coincidencia debil, proveedor sin numero, dia sin fecha, en revision) con filtros por cada problema; busqueda y filtro por mes; Resolver repetidas, Quitar coincidencias debiles, usar/quitar propuestas en la vista; Ocultar carpetas que no interesan (se recuerdan); las subcarpetas de apoyo (Imagenes, XML...) ya no se toman como transacciones; las propuestas iniciales ya no repiten transaccion." },

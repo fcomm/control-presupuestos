@@ -258,26 +258,40 @@ const fmtTam = (b) => (b == null ? "" : b < 1024 ? `${b} B` : b < 1048576 ? `${(
 const fmtMod = (iso) => { if (!iso) return ""; const d = new Date(iso); return isNaN(d) ? "" : d.toLocaleDateString("es-MX", { day: "2-digit", month: "short", year: "2-digit" }); };
 
 function ArbolDrive({ unidad }) {
-  const [nodos, setNodos] = useState({});          // carpeta_id -> { cargando, items, error }
+  /* v3.65.0 — Explorador de dos paneles: a la izquierda las carpetas (árbol), a la derecha
+     el contenido de la carpeta elegida, con ruta, buscador y zona para soltar archivos. */
+  const [nodos, setNodos] = useState({});          // carpeta_id ("raiz" para la raíz) -> { cargando, items, error }
   const [abiertas, setAbiertas] = useState(() => new Set());
   const [raiz, setRaiz] = useState(null);
   const [recarga, setRecarga] = useState(0);
+  const [ruta, setRuta] = useState([]);            // [{ id, nombre }] desde la raíz (sin incluirla) hasta la carpeta actual
+  const [marcado, setMarcado] = useState(null);    // archivo resaltado al llegar desde la búsqueda
+  const actual = ruta.length ? ruta[ruta.length - 1].id : "raiz";
 
   const cargar = async (id) => {
-    setNodos((p) => ({ ...p, [id || "raiz"]: { ...(p[id || "raiz"] || {}), cargando: true, error: "" } }));
+    const k = id || "raiz";
+    setNodos((p) => ({ ...p, [k]: { ...(p[k] || {}), cargando: true, error: "" } }));
     try {
-      const r = await invocarDrive({ accion: "listar", unidad, carpeta: id || "" });
-      if (!id) setRaiz(r.carpeta_id);
-      setNodos((p) => ({ ...p, [id || "raiz"]: { cargando: false, items: r.items, error: "" } }));
+      const r = await invocarDrive({ accion: "listar", unidad, carpeta: id === "raiz" ? "" : (id || "") });
+      if (k === "raiz") setRaiz(r.carpeta_id);
+      setNodos((p) => ({ ...p, [k]: { cargando: false, items: r.items, error: "" } }));
     } catch (e) {
-      setNodos((p) => ({ ...p, [id || "raiz"]: { cargando: false, items: p[id || "raiz"]?.items || null, error: e.message || String(e) } }));
+      setNodos((p) => ({ ...p, [k]: { cargando: false, items: p[k]?.items || null, error: e.message || String(e) } }));
     }
   };
-  useEffect(() => { setNodos({}); setAbiertas(new Set()); setRaiz(null); cargar(null); }, [unidad, recarga]);
+  useEffect(() => { setNodos({}); setAbiertas(new Set()); setRaiz(null); setRuta([]); setMarcado(null); cargar("raiz"); }, [unidad, recarga]);
 
-  /* v3.56.0: subir archivos a una carpeta (botón ⬆ o arrastrando sobre la carpeta). */
-  const [subiendo, setSubiendo] = useState({});      // carpeta_id -> texto de avance / error
-  const [arrastre, setArrastre] = useState(null);    // carpeta_id con archivos encima
+  const irA = (nuevaRuta, archivoId = null) => {
+    setRuta(nuevaRuta);
+    setMarcado(archivoId);
+    setAbiertas((prev) => { const n = new Set(prev); nuevaRuta.forEach((x) => n.add(x.id)); return n; });
+    for (const x of nuevaRuta) if (!nodos[x.id]?.items && !nodos[x.id]?.cargando) cargar(x.id);
+    if (!nuevaRuta.length && !nodos.raiz?.items) cargar("raiz");
+  };
+
+  /* Subir archivos (botón o arrastrar sobre una carpeta o sobre el panel derecho). */
+  const [subiendo, setSubiendo] = useState({});
+  const [arrastre, setArrastre] = useState(null);
   const inputRef = useRef(null);
   const destinoRef = useRef(null);
   const MAX_MB = 20;
@@ -287,125 +301,260 @@ function ArbolDrive({ unidad }) {
     r.onerror = () => mal(new Error(`No se pudo leer ${f.name}`));
     r.readAsDataURL(f);
   });
+  const idReal = (id) => (id === "raiz" ? raiz : id);
   const subirA = async (id, archivos) => {
     const lista = [...(archivos || [])];
-    if (!id || !lista.length) return;
-    const grandes = lista.filter((f) => f.size > MAX_MB * 1048576);
+    const destino = idReal(id);
+    if (!destino || !lista.length) return;
     const buenos = lista.filter((f) => f.size <= MAX_MB * 1048576);
-    const fallas = grandes.map((f) => `${f.name}: pesa más de ${MAX_MB} MB`);
+    const fallas = lista.filter((f) => f.size > MAX_MB * 1048576).map((f) => `${f.name}: pesa más de ${MAX_MB} MB`);
     let hechos = 0;
     for (const f of buenos) {
       setSubiendo((p) => ({ ...p, [id]: `Subiendo ${hechos + 1} de ${buenos.length}: ${f.name}…` }));
       try {
-        await invocarDrive({ accion: "subir", unidad, carpeta: id, nombre: f.name, mime: f.type, contenido_base64: await aBase64(f) });
+        await invocarDrive({ accion: "subir", unidad, carpeta: destino, nombre: f.name, mime: f.type, contenido_base64: await aBase64(f) });
         hechos++;
       } catch (e) { fallas.push(`${f.name}: ${e.message || e}`); }
     }
-    setSubiendo((p) => ({ ...p, [id]: fallas.length
-      ? `⚠ ${hechos} subido(s); no se pudo: ${fallas.join("; ")}`
-      : `✓ ${hechos} archivo(s) subido(s)` }));
+    setSubiendo((p) => ({ ...p, [id]: fallas.length ? `⚠ ${hechos} subido(s); no se pudo: ${fallas.join("; ")}` : `✓ ${hechos} archivo(s) subido(s)` }));
     setTimeout(() => setSubiendo((p) => { const n = { ...p }; if (!String(n[id] || "").startsWith("⚠")) delete n[id]; return n; }), 6000);
-    setAbiertas((prev) => new Set(prev).add(id));
     cargar(id);
   };
   const elegirArchivos = (id) => { destinoRef.current = id; if (inputRef.current) { inputRef.current.value = ""; inputRef.current.click(); } };
+  const zonaSoltar = (id) => ({
+    onDragOver: (e) => { if ([...(e.dataTransfer?.types || [])].includes("Files")) { e.preventDefault(); e.stopPropagation(); if (arrastre !== id) setArrastre(id); } },
+    onDragLeave: (e) => { if (!e.currentTarget.contains(e.relatedTarget)) setArrastre((a) => (a === id ? null : a)); },
+    onDrop: (e) => { e.preventDefault(); e.stopPropagation(); setArrastre(null); subirA(id, e.dataTransfer.files); },
+  });
 
-  const alternar = (id) => {
-    setAbiertas((prev) => {
-      const n = new Set(prev);
-      if (n.has(id)) n.delete(id); else { n.add(id); if (!nodos[id]?.items) cargar(id); }
-      return n;
-    });
+  /* Buscador (Drive encuentra palabras que empiezan con el texto: "telmex", "00271", "101226"). */
+  const [texto, setTexto] = useState("");
+  const [busq, setBusq] = useState(null);          // { cargando, resultados, error, texto }
+  useEffect(() => {
+    const t = texto.trim();
+    if (t.length < 2) { setBusq(null); return; }
+    let vivo = true;
+    setBusq((b) => ({ ...(b || {}), cargando: true, error: "", texto: t }));
+    const h = setTimeout(async () => {
+      try {
+        const r = await invocarDrive({ accion: "buscar", unidad, texto: t });
+        if (vivo) setBusq({ cargando: false, resultados: r.resultados || [], error: "", texto: t });
+      } catch (e) { if (vivo) setBusq({ cargando: false, resultados: [], error: e.message || String(e), texto: t }); }
+    }, 450);
+    return () => { vivo = false; clearTimeout(h); };
+  }, [texto, unidad]);
+  const abrirResultado = (x) => {
+    setTexto(""); setBusq(null);
+    if (x.carpeta) irA([...x.ruta, { id: x.id, nombre: x.nombre }]);
+    else irA(x.ruta, x.id);
   };
 
-  const fila = (it, nivel) => {
+  /* Ícono según el tipo de carpeta (por su nombre). */
+  const icono = (it) => {
+    if (!it.carpeta) return null;
+    const n = it.nombre || "";
+    if (/^\d{4}$/.test(n)) return "🗂️";
+    if (/^\d{1,2}\s*-\s*[A-Za-zÁÉÍÓÚáéíóú]{3}/.test(n)) return "🗓️";
+    if (/\d{6}/.test(n) && !/^\d{1,5}\s*-?\s*[A-Za-z]/.test(n)) return "📅";
+    if (/^\d{1,5}\s*-?\s*\S/.test(n) || /REVISANDO/i.test(n)) return "🏢";
+    if (/^(QRO|zona|regi[oó]n|norte|sur|centro|golfo|sureste)/i.test(n)) return "📍";
+    return "📁";
+  };
+  const etiqueta = (it) => it.ligada && (
+    <span title={it.ligada.concepto} style={{ fontSize: 11, padding: "1px 8px", borderRadius: 10, background: `${T.accent}22`, color: T.accent, fontWeight: 600, whiteSpace: "nowrap" }}>
+      {it.ligada.folio || "ligada"}
+    </span>
+  );
+  const avisoSubida = (id, sangria = 0) => subiendo[id] && (
+    <div style={{ fontSize: 12, padding: `3px 0 3px ${sangria}px`, color: String(subiendo[id]).startsWith("⚠") ? T.amberDim : T.textDim }}>
+      {subiendo[id]}
+      {String(subiendo[id]).startsWith("⚠") && (
+        <button type="button" onClick={() => setSubiendo((p) => { const n = { ...p }; delete n[id]; return n; })}
+          style={{ marginLeft: 8, border: "none", background: "transparent", color: T.textFaint, cursor: "pointer" }}>✕</button>
+      )}
+    </div>
+  );
+
+  /* ---------- Panel izquierdo: solo carpetas ---------- */
+  const alternar = (id) => setAbiertas((prev) => {
+    const n = new Set(prev);
+    if (n.has(id)) n.delete(id); else { n.add(id); if (!nodos[id]?.items) cargar(id); }
+    return n;
+  });
+  const ramaIzq = (it, camino) => {
+    const miRuta = [...camino, { id: it.id, nombre: it.nombre }];
     const abierta = abiertas.has(it.id);
     const hijo = nodos[it.id];
-    const encima = arrastre === it.id;
-    const soltar = it.carpeta ? {
-      onDragOver: (e) => { if ([...(e.dataTransfer?.types || [])].includes("Files")) { e.preventDefault(); e.stopPropagation(); if (arrastre !== it.id) setArrastre(it.id); } },
-      onDragLeave: (e) => { if (!e.currentTarget.contains(e.relatedTarget)) setArrastre((a) => (a === it.id ? null : a)); },
-      onDrop: (e) => { e.preventDefault(); e.stopPropagation(); setArrastre(null); subirA(it.id, e.dataTransfer.files); },
-    } : {};
+    const sel = actual === it.id;
+    const subcarpetas = (hijo?.items || []).filter((h) => h.carpeta);
     return (
       <div key={it.id}>
-        <div style={{ display: "flex", alignItems: "center", gap: 6, padding: "3px 6px", paddingLeft: 6 + nivel * 18,
-                      borderRadius: 5, fontSize: 12.5, cursor: it.carpeta ? "pointer" : "default",
-                      outline: encima ? `2px dashed ${T.accent}` : "none", background: encima ? `${T.accent}18` : "transparent" }}
-          {...soltar}
-          onClick={() => it.carpeta && alternar(it.id)}
-          onMouseEnter={(e) => { if (!encima) e.currentTarget.style.background = T.panelAlt; }}
-          onMouseLeave={(e) => { if (!encima) e.currentTarget.style.background = "transparent"; }}>
-          <span style={{ width: 12, color: T.textFaint, fontSize: 10, flexShrink: 0 }}>{it.carpeta ? (abierta ? "▼" : "▶") : ""}</span>
-          {it.icono ? <img src={it.icono} alt="" width={16} height={16} style={{ flexShrink: 0 }} /> : <span>{it.carpeta ? "📁" : "📄"}</span>}
-          <span style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontWeight: it.carpeta ? 600 : 400 }}>
-            {it.nombre}
-            {abierta && hijo?.items && <span style={{ fontWeight: 400, color: T.textFaint }}> · {hijo.items.length}</span>}
+        <div {...zonaSoltar(it.id)}
+          onClick={() => irA(miRuta)}
+          style={{ display: "flex", alignItems: "center", gap: 6, minHeight: 32, padding: "0 6px", borderRadius: 6, cursor: "pointer",
+                   fontSize: 13.5, background: arrastre === it.id ? `${T.accent}18` : sel ? `${T.accent}1f` : "transparent",
+                   outline: arrastre === it.id ? `2px dashed ${T.accent}` : "none", color: sel ? T.accent : T.text, fontWeight: sel ? 600 : 400 }}
+          onMouseEnter={(e) => { if (!sel && arrastre !== it.id) e.currentTarget.style.background = T.panelAlt; }}
+          onMouseLeave={(e) => { if (!sel && arrastre !== it.id) e.currentTarget.style.background = "transparent"; }}>
+          <span onClick={(e) => { e.stopPropagation(); alternar(it.id); }}
+            style={{ width: 22, height: 22, display: "inline-flex", alignItems: "center", justifyContent: "center", color: T.textFaint, fontSize: 11, flexShrink: 0, borderRadius: 4 }}>
+            {abierta ? "▼" : "▶"}
           </span>
-          {it.ligada && (
-            <span title={it.ligada.concepto} style={{ fontSize: 10.5, padding: "1px 7px", borderRadius: 10, background: `${T.accent}22`, color: T.accent, fontWeight: 600, whiteSpace: "nowrap" }}>
-              {it.ligada.folio || "transacción"}
-            </span>
-          )}
-          {!it.carpeta && <span style={{ fontSize: 11, color: T.textFaint, whiteSpace: "nowrap" }}>{fmtTam(it.tamano)}</span>}
-          <span style={{ fontSize: 11, color: T.textFaint, width: 70, textAlign: "right", whiteSpace: "nowrap" }}>{fmtMod(it.modificado)}</span>
-          {it.carpeta && (
-            <button type="button" title="Subir archivos a esta carpeta (también puedes arrastrarlos encima)"
-              onClick={(e) => { e.stopPropagation(); elegirArchivos(it.id); }}
-              style={{ border: "none", background: "transparent", color: T.textDim, cursor: "pointer", fontSize: 13, padding: "0 2px", width: 18 }}>⬆</button>
-          )}
-          {it.url && (
-            <a href={it.url} target="_blank" rel="noreferrer" onClick={(e) => e.stopPropagation()} title="Abrir en Drive"
-              style={{ color: T.accent, textDecoration: "none", fontSize: 12, width: 16, textAlign: "center" }}>↗</a>
-          )}
+          <span style={{ flexShrink: 0 }}>{icono(it)}</span>
+          <span style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{it.nombre}</span>
+          {it.ligada && <span title={`Ligada: ${it.ligada.folio || ""}`} style={{ width: 7, height: 7, borderRadius: 4, background: T.accent, flexShrink: 0 }} />}
         </div>
-        {subiendo[it.id] && (
-          <div style={{ fontSize: 11.5, padding: "2px 0 2px " + (30 + nivel * 18) + "px",
-                        color: String(subiendo[it.id]).startsWith("⚠") ? T.amberDim : T.textDim }}>
-            {subiendo[it.id]}
-            {String(subiendo[it.id]).startsWith("⚠") && (
-              <button type="button" onClick={() => setSubiendo((p) => { const n = { ...p }; delete n[it.id]; return n; })}
-                style={{ marginLeft: 8, border: "none", background: "transparent", color: T.textFaint, cursor: "pointer" }}>✕</button>
-            )}
+        {abierta && (
+          <div style={{ marginLeft: 16, paddingLeft: 6, borderLeft: `1px solid ${T.border}` }}>
+            {hijo?.cargando && !hijo?.items && <div style={{ fontSize: 12, color: T.textFaint, padding: "4px 8px" }}>Cargando…</div>}
+            {hijo?.error && <div style={{ fontSize: 12, color: T.red, padding: "4px 8px" }}>{hijo.error}</div>}
+            {hijo?.items && !subcarpetas.length && <div style={{ fontSize: 12, color: T.textFaint, fontStyle: "italic", padding: "4px 8px" }}>Sin subcarpetas</div>}
+            {subcarpetas.map((h) => ramaIzq(h, miRuta))}
           </div>
         )}
-        {it.carpeta && abierta && (
-          hijo?.cargando && !hijo?.items
-            ? <div style={{ paddingLeft: 30 + nivel * 18, fontSize: 11.5, color: T.textFaint, padding: "3px 0 3px " + (30 + nivel * 18) + "px" }}>Cargando…</div>
-            : hijo?.error
-              ? <div style={{ fontSize: 11.5, color: T.red, padding: "3px 0 3px " + (30 + nivel * 18) + "px" }}>{hijo.error}</div>
-              : hijo?.items && !hijo.items.length
-                ? <div style={{ fontSize: 11.5, color: T.textFaint, fontStyle: "italic", padding: "3px 0 3px " + (30 + nivel * 18) + "px" }}>Vacía</div>
-                : (hijo?.items || []).map((h) => fila(h, nivel + 1))
+      </div>
+    );
+  };
+
+  /* ---------- Panel derecho: contenido de la carpeta actual ---------- */
+  const contenido = nodos[actual];
+  const nombreActual = ruta.length ? ruta[ruta.length - 1].nombre : `Programaciones de Pago ${unidad}`;
+  const urlActual = idReal(actual) ? `https://drive.google.com/drive/folders/${idReal(actual)}` : null;
+  const filaDer = (it) => {
+    const destacado = marcado === it.id;
+    return (
+      <div key={it.id} {...(it.carpeta ? zonaSoltar(it.id) : {})}
+        onClick={() => { if (it.carpeta) irA([...ruta, { id: it.id, nombre: it.nombre }]); else if (it.url) window.open(it.url, "_blank", "noopener"); }}
+        style={{ display: "flex", alignItems: "center", gap: 10, minHeight: 48, padding: "6px 10px", borderRadius: 8, cursor: "pointer",
+                 borderBottom: `1px solid ${T.borderSoft}`,
+                 background: arrastre === it.id ? `${T.accent}18` : destacado ? `${T.amber}22` : "transparent",
+                 outline: arrastre === it.id ? `2px dashed ${T.accent}` : "none" }}
+        onMouseEnter={(e) => { if (arrastre !== it.id && !destacado) e.currentTarget.style.background = T.panelAlt; }}
+        onMouseLeave={(e) => { if (arrastre !== it.id && !destacado) e.currentTarget.style.background = "transparent"; }}>
+        <span style={{ fontSize: 20, width: 26, textAlign: "center", flexShrink: 0 }}>
+          {it.carpeta ? icono(it) : it.icono ? <img src={it.icono} alt="" width={20} height={20} /> : "📄"}
+        </span>
+        <div style={{ flex: 1, minWidth: 0 }}>
+          <div style={{ fontSize: 14, fontWeight: it.carpeta ? 600 : 400, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{it.nombre}</div>
+          <div style={{ fontSize: 12, color: T.textFaint, display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+            <span>{it.carpeta ? "Carpeta" : fmtTam(it.tamano)}</span>
+            {it.modificado && <span>· {fmtMod(it.modificado)}</span>}
+            {etiqueta(it)}
+            {it.ligada?.concepto && <span style={{ color: T.textDim, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", maxWidth: 320 }}>{it.ligada.concepto}</span>}
+          </div>
+          {avisoSubida(it.id)}
+        </div>
+        {it.carpeta && (
+          <Button variant="ghost" title="Subir archivos a esta carpeta" onClick={(e) => { e.stopPropagation(); elegirArchivos(it.id); }}>⬆ Subir</Button>
+        )}
+        {it.url && (
+          <a href={it.url} target="_blank" rel="noreferrer" onClick={(e) => e.stopPropagation()} title="Abrir en Drive"
+            style={{ color: T.accent, textDecoration: "none", fontSize: 15, padding: "0 6px" }}>↗</a>
         )}
       </div>
     );
   };
 
   const r = nodos.raiz;
+  const carpetasRaiz = (r?.items || []).filter((x) => x.carpeta);
+  const items = contenido?.items || [];
+  const ordenados = [...items.filter((x) => x.carpeta), ...items.filter((x) => !x.carpeta)];
+
   return (
     <div>
-      <div style={{ display: "flex", gap: 8, alignItems: "center", marginBottom: 8 }}>
-        <span style={{ fontSize: 12, color: T.textDim, flex: 1 }}>
-          📁 <b>Programaciones de Pago {unidad}</b>
-          {raiz && <> · <a href={`https://drive.google.com/drive/folders/${raiz}`} target="_blank" rel="noreferrer" style={{ color: T.accent }}>abrir en Drive ↗</a></>}
-        </span>
+      <div style={{ display: "flex", gap: 8, alignItems: "center", marginBottom: 10, flexWrap: "wrap" }}>
+        <div style={{ position: "relative", flex: 1, minWidth: 260 }}>
+          <TextInput value={texto} onChange={(e) => setTexto(e.target.value)}
+            placeholder="Buscar carpeta o archivo: telmex, 00271, 101226…" style={{ width: "100%", fontSize: 14, padding: "8px 10px" }} />
+          {texto && (
+            <button type="button" onClick={() => { setTexto(""); setBusq(null); }} title="Limpiar búsqueda"
+              style={{ position: "absolute", right: 8, top: "50%", transform: "translateY(-50%)", border: "none", background: "transparent", color: T.textFaint, cursor: "pointer", fontSize: 14 }}>✕</button>
+          )}
+        </div>
         {abiertas.size > 0 && <Button variant="ghost" onClick={() => setAbiertas(new Set())}>Contraer todo</Button>}
         <Button variant="ghost" onClick={() => setRecarga((n) => n + 1)} disabled={r?.cargando}>{r?.cargando ? "Cargando…" : "Actualizar"}</Button>
       </div>
-      {r?.error && <div style={{ color: T.red, fontSize: 12, marginBottom: 8 }}>{r.error}</div>}
-      {r?.cargando && !r?.items && <div style={{ fontSize: 12, color: T.textFaint, padding: 8 }}>Leyendo Drive…</div>}
+
+      {r?.error && <div style={{ color: T.red, fontSize: 12.5, marginBottom: 8 }}>{r.error}</div>}
+      {r?.cargando && !r?.items && <div style={{ fontSize: 13, color: T.textFaint, padding: 8 }}>Leyendo Drive…</div>}
+
       {r?.items && (
-        <div style={{ border: `1px solid ${T.borderSoft}`, borderRadius: 8, padding: 4, maxHeight: "65vh", overflowY: "auto" }}>
-          {!r.items.length && <div style={{ fontSize: 12, color: T.textFaint, padding: 8 }}>La carpeta está vacía.</div>}
-          {r.items.map((it) => fila(it, 0))}
+        <div style={{ display: "grid", gridTemplateColumns: "minmax(220px, 300px) minmax(0, 1fr)", border: `1px solid ${T.border}`, borderRadius: 10, overflow: "hidden", background: T.panel }}>
+          {/* Izquierda */}
+          <div style={{ borderRight: `1px solid ${T.border}`, padding: 6, maxHeight: "68vh", overflowY: "auto" }}>
+            <div {...zonaSoltar("raiz")} onClick={() => irA([])}
+              style={{ display: "flex", alignItems: "center", gap: 6, minHeight: 32, padding: "0 8px", borderRadius: 6, cursor: "pointer", fontSize: 13.5,
+                       fontWeight: 600, background: actual === "raiz" ? `${T.accent}1f` : "transparent", color: actual === "raiz" ? T.accent : T.text }}>
+              📁 <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>Programaciones {unidad}</span>
+            </div>
+            {carpetasRaiz.map((it) => ramaIzq(it, []))}
+          </div>
+
+          {/* Derecha */}
+          <div {...zonaSoltar(actual)} style={{ display: "flex", flexDirection: "column", minWidth: 0, maxHeight: "68vh",
+                  outline: arrastre === actual ? `2px dashed ${T.accent}` : "none", outlineOffset: -4 }}>
+            <div style={{ padding: "10px 14px", borderBottom: `1px solid ${T.border}`, display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+              <div style={{ flex: 1, minWidth: 0, fontSize: 13, color: T.textDim, display: "flex", gap: 4, alignItems: "center", flexWrap: "wrap" }}>
+                {busq ? <span>Resultados para <b style={{ color: T.text }}>“{busq.texto}”</b></span> : <>
+                  <a onClick={() => irA([])} style={{ cursor: "pointer", color: ruta.length ? T.accent : T.text, fontWeight: ruta.length ? 400 : 600 }}>Programaciones {unidad}</a>
+                  {ruta.map((x, i) => (
+                    <span key={x.id} style={{ display: "inline-flex", gap: 4, alignItems: "center" }}>
+                      <span style={{ color: T.textFaint }}>›</span>
+                      {i === ruta.length - 1
+                        ? <b style={{ color: T.text }}>{x.nombre}</b>
+                        : <a onClick={() => irA(ruta.slice(0, i + 1))} style={{ cursor: "pointer", color: T.accent }}>{x.nombre}</a>}
+                    </span>
+                  ))}
+                </>}
+              </div>
+              {!busq && <>
+                <Button variant="ghost" onClick={() => elegirArchivos(actual)}>⬆ Subir aquí</Button>
+                {urlActual && <a href={urlActual} target="_blank" rel="noreferrer" style={{ color: T.accent, fontSize: 13 }}>Abrir en Drive ↗</a>}
+              </>}
+            </div>
+
+            <div style={{ overflowY: "auto", padding: 6, flex: 1 }}>
+              {busq ? (
+                busq.cargando ? <div style={{ fontSize: 13, color: T.textFaint, padding: 10 }}>Buscando…</div>
+                : busq.error ? <div style={{ fontSize: 13, color: T.red, padding: 10 }}>{busq.error}</div>
+                : !busq.resultados.length ? <div style={{ fontSize: 13, color: T.textFaint, padding: 10 }}>Nada encontrado dentro de Programaciones {unidad}. Drive busca palabras que empiezan con el texto.</div>
+                : busq.resultados.map((x) => (
+                  <div key={x.id} onClick={() => abrirResultado(x)}
+                    style={{ display: "flex", alignItems: "center", gap: 10, minHeight: 48, padding: "6px 10px", borderRadius: 8, cursor: "pointer", borderBottom: `1px solid ${T.borderSoft}` }}
+                    onMouseEnter={(e) => { e.currentTarget.style.background = T.panelAlt; }}
+                    onMouseLeave={(e) => { e.currentTarget.style.background = "transparent"; }}>
+                    <span style={{ fontSize: 20, width: 26, textAlign: "center" }}>{x.carpeta ? icono(x) : x.icono ? <img src={x.icono} alt="" width={20} height={20} /> : "📄"}</span>
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                      <div style={{ fontSize: 14, fontWeight: x.carpeta ? 600 : 400 }}>{x.nombre}</div>
+                      <div style={{ fontSize: 12, color: T.textFaint, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                        {x.ruta.length ? x.ruta.map((p) => p.nombre).join(" › ") : `Programaciones ${unidad}`}
+                      </div>
+                    </div>
+                    <span style={{ fontSize: 12, color: T.accent }}>Ir →</span>
+                  </div>
+                ))
+              ) : (
+                <>
+                  {avisoSubida(actual, 10)}
+                  {contenido?.cargando && !contenido?.items && <div style={{ fontSize: 13, color: T.textFaint, padding: 10 }}>Cargando…</div>}
+                  {contenido?.error && <div style={{ fontSize: 13, color: T.red, padding: 10 }}>{contenido.error}</div>}
+                  {contenido?.items && !items.length && <div style={{ fontSize: 13, color: T.textFaint, fontStyle: "italic", padding: 10 }}>Esta carpeta está vacía.</div>}
+                  {ordenados.map(filaDer)}
+                  <div onClick={() => elegirArchivos(actual)}
+                    style={{ margin: "10px 4px 4px", border: `1.5px dashed ${arrastre === actual ? T.accent : T.border}`, borderRadius: 8, padding: 14,
+                             textAlign: "center", fontSize: 13, color: arrastre === actual ? T.accent : T.textFaint, cursor: "pointer" }}>
+                    ⬆ Arrastra archivos aquí (o da clic) para subirlos a <b>{nombreActual}</b> · máx. {MAX_MB} MB c/u
+                  </div>
+                </>
+              )}
+            </div>
+          </div>
         </div>
       )}
       <input ref={inputRef} type="file" multiple style={{ display: "none" }}
         onChange={(e) => subirA(destinoRef.current, e.target.files)} />
-      <div style={{ fontSize: 11, color: T.textFaint, marginTop: 6 }}>
-        ⬆ sube archivos a esa carpeta; también puedes arrastrarlos desde tu computadora y soltarlos sobre la carpeta (máx. {MAX_MB} MB c/u).
-        Las etiquetas azules marcan carpetas ligadas a una transacción (pasa el cursor para ver el concepto).
+      <div style={{ fontSize: 11.5, color: T.textFaint, marginTop: 6 }}>
+        Clic en una carpeta para ver su contenido; la flecha solo abre o cierra la rama. El punto azul y las etiquetas azules marcan carpetas ligadas a una transacción.
       </div>
     </div>
   );

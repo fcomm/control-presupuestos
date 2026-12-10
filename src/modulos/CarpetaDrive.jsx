@@ -270,7 +270,8 @@ async function pdfjs() {
   }
   return pdfjsPromesa;
 }
-export async function leerCompraAspelPdf(bytes) {
+/* v3.68.0: lee la compra de Aspel SAE o la Solicitud de Pago a Proveedores (CTXRGI_COM_005). */
+export async function leerDocumentoPagoPdf(bytes) {
   const lib = await pdfjs();
   const doc = await lib.getDocument({ data: bytes.slice(), verbosity: 0 }).promise;
   const items = [];
@@ -278,8 +279,102 @@ export async function leerCompraAspelPdf(bytes) {
     const c = await (await doc.getPage(n)).getTextContent();
     for (const i of c.items) items.push({ str: i.str, x: i.transform[4], y: i.transform[5] - (n - 1) * 10000 });
   }
-  return parseCompraAspel(items);
+  const a = parseCompraAspel(items);
+  if (a.ok) return { ...a, tipo: "aspel" };
+  const b = parseSolicitudPago(items);
+  if (b.ok) return b;
+  return { ok: false, error: "No es una compra de Aspel SAE ni una Solicitud de Pago a Proveedores." };
 }
+/* Solicitud de Pago a Proveedores (formato CTXRGI_COM_005) → datos de la transacción. */
+function parseSolicitudPago(items) {
+  const its = items.filter((i) => String(i.str || "").trim()).map((i) => ({ ...i, s: String(i.str).replace(/\s+/g, " ").trim() }));
+  const todo = its.map((i) => i.s).join(" ");
+  if (!/SOLICITUD\s+DE\s+PAGO\s+A\s+PROVEEDORES/i.test(todo)) return { ok: false, error: "No parece una Solicitud de Pago a Proveedores." };
+  const filas = [];
+  for (const it of [...its].sort((a, b) => b.y - a.y || a.x - b.x)) {
+    const f = filas.find((r) => Math.abs(r.y - it.y) <= 3);
+    if (f) f.items.push(it); else filas.push({ y: it.y, items: [it] });
+  }
+  filas.forEach((r) => r.items.sort((a, b) => a.x - b.x));
+  const sinAc = (s) => String(s || "").normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
+  const izq = (r, lim = 150) => r.items.filter((i) => i.x < lim).map((i) => i.s).join(" ");
+  const der = (r, lim = 150) => r.items.filter((i) => i.x >= lim).map((i) => i.s).join(" ").trim();
+  const valor = (re, lim = 150) => { const r = filas.find((f) => re.test(sinAc(izq(f, lim)))); return r ? der(r, lim) : ""; };
+  const num = (s) => { const v = Number(String(s || "").replace(/[$,\s]/g, "")); return Number.isFinite(v) ? v : null; };
+  const MESES = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"];
+  const fecha = (s) => {
+    const t = sinAc(s);
+    let m = t.match(/(\d{1,2})\s*(?:de\s*)?([a-z]+)\s*(?:de\s*|del\s*)?(\d{4})/);
+    if (m) { const k = MESES.findIndex((x) => x.startsWith(m[2].slice(0, 3))); if (k >= 0) return `${m[3]}-${String(k + 1).padStart(2, "0")}-${m[1].padStart(2, "0")}`; }
+    m = t.match(/(\d{1,2})\/(\d{1,2})\/(\d{4})/);
+    return m ? `${m[3]}-${m[2].padStart(2, "0")}-${m[1].padStart(2, "0")}` : null;
+  };
+  const r = { ok: true, tipo: "spp", avisos: [] };
+  r.folio_spp = valor(/^folio$/) || null;
+  r.fecha_elaboracion = fecha(valor(/elaboracion/));
+  r.fecha_pago = fecha(valor(/^fecha de pago/));
+  r.zona_txt = valor(/^zona$/) || null;
+  r.proyecto_txt = valor(/^proyecto$/) || null;
+  r.responsable = valor(/^de proyecto/) || valor(/^responsable/) || null;
+  r.solicitante = valor(/^solicitante/) || null;
+  r.lugar = valor(/adquisicion/) || null;
+  const mon = sinAc(valor(/tipo de moneda/, 200));
+  r.moneda = /dolar|usd|dll/.test(mon) ? "USD" : "MXN";
+  r.condiciones = valor(/condiciones de pago/, 200) || null;
+  const saeTxt = valor(/numero de proveedor/, 230);
+  r.sae = /\d/.test(saeTxt) ? String(Number(saeTxt.replace(/\D/g, ""))) : null;
+  r.proveedor_nombre = valor(/^nombre o denominacion/, 250) || null;
+  r.banco = valor(/^banco$/, 250) || null;
+  r.sucursal = valor(/^sucursal/, 250) || null;
+  r.cuenta = (valor(/^cuenta bancaria/, 250).match(/\d{6,}/) || [])[0] || null;
+  r.referencia_bancaria = valor(/^referencia bancaria/, 250) || null;
+  r.clabe = (valor(/^clabe/, 250).replace(/\s/g, "").match(/\d{18}/) || [])[0] || null;
+  r.rfc = (todo.match(/\b([A-ZÑ&]{3,4}\d{6}[A-Z0-9]{3})\b/) || [])[1] || null;
+  // Concepto de pago: puede ocupar varias líneas ("Concepto" / "de Pago" a la izquierda)
+  const iCon = filas.findIndex((f) => /^concepto/.test(sinAc(izq(f, 80))));
+  const lineasCon = [];
+  if (iCon >= 0) for (let i = iCon; i < filas.length && i < iCon + 4; i++) {
+    const l = sinAc(izq(filas[i], 80));
+    if (i > iCon && l && !/^de pago/.test(l)) break;
+    const t = der(filas[i], 80); if (t) lineasCon.push(t);
+  }
+  r.concepto_pago = lineasCon.join(" ") || null;
+  // Tabla de partidas: columnas por la posición de los encabezados
+  const iEnc = filas.findIndex((f) => f.items.some((i) => /^SUBTOTAL$/i.test(i.s)));
+  const iFin = filas.findIndex((f) => f.items.some((i) => /TOTAL A PAGAR/i.test(i.s)));
+  r.renglones = [];
+  if (iEnc >= 0) {
+    const cols = {};
+    for (const i of filas[iEnc].items) {
+      const k = sinAc(i.s).replace(/\s+/g, " ");
+      const nom = { "cantidad": "cantidad", "p.u": "pu", "subtotal": "subtotal", "iva": "iva", "ret isr": "ret_isr", "ret iva": "ret_iva", "total": "total" }[k];
+      if (nom) cols[nom] = i.x;
+      if (/descripcion/.test(k)) cols.desc = i.x;
+    }
+    const xs = Object.entries(cols).filter(([k]) => k !== "desc");
+    for (let i = iEnc + 1; i < (iFin >= 0 ? iFin : filas.length); i++) {
+      const ren = { desc: [] };
+      for (const it of filas[i].items) {
+        if (/^-?[\d,]+(\.\d+)?$/.test(it.s) && it.x > (cols.desc || 90) + 100) {
+          const [k] = xs.reduce((a, b) => (Math.abs(b[1] - it.x) < Math.abs(a[1] - it.x) ? b : a));
+          ren[k] = num(it.s);
+        } else if (it.x >= (cols.desc || 90) - 5 && it.x < (cols.cantidad || 240)) ren.desc.push(it.s);
+      }
+      if (ren.total != null || ren.subtotal != null) r.renglones.push({ ...ren, descripcion: ren.desc.join(" ") });
+    }
+  }
+  const suma = (k) => { const v = r.renglones.reduce((s, x) => s + (x[k] || 0), 0); return Math.round(v * 100) / 100; };
+  r.subtotal = suma("subtotal"); r.iva = suma("iva"); r.ret_isr = suma("ret_isr"); r.ret_iva = suma("ret_iva");
+  const totFila = iFin >= 0 ? filas[iFin].items.map((i) => i.s).filter((s) => /^[\d,]+\.\d+$/.test(s)).pop() : null;
+  r.total = totFila ? num(totFila) : suma("total");
+  r.concepto = [...new Set(r.renglones.map((x) => x.descripcion).filter(Boolean))].join(" / ") || r.concepto_pago || null;
+  const esperado = (r.subtotal || 0) + (r.iva || 0) - (r.ret_isr || 0) - (r.ret_iva || 0);
+  if (r.subtotal && Math.abs(esperado - (r.total || 0)) > 0.05) r.avisos.push(`Subtotal + IVA − retenciones (${esperado.toFixed(2)}) no cuadra con el Total a pagar (${(r.total || 0).toFixed(2)}).`);
+  if (!r.total) r.avisos.push("No encontré el Total a pagar.");
+  if (!r.sae) r.avisos.push("La solicitud no trae número de proveedor de Aspel SAE: el proveedor se busca por CLABE o por nombre.");
+  return r;
+}
+
 /* Compra de Aspel SAE ("Emisión de compras") → datos de la transacción.
    Recibe los textos del PDF con su posición; arma renglones por altura. */
 function parseCompraAspel(items) {
@@ -364,7 +459,7 @@ const b64aBytes = (b64) => { const s = atob(b64); const u = new Uint8Array(s.len
 const esMesNombre = (n) => /^\s*\d{1,2}\s*[-_ ]\s*[A-Za-zÁÉÍÓÚáéíóú]{3,}\.?\s*$/.test(String(n || ""));
 const esProvNombre = (n) => /^\s*(REVISANDO\s*\(\s*)?\d{1,6}\s*[-\s]/i.test(String(n || "")) && !esMesNombre(n) && !/\d{6}/.test(String(n || "")) && !/^\d{4}$/.test(String(n || "").trim());
 const sumarDias = (iso, d) => { const x = new Date(iso + "T12:00:00"); x.setDate(x.getDate() + d); return x.toISOString().slice(0, 10); };
-const pareceCompra = (n) => /^[A-Z]{0,3}\d{5,}\.pdf$/i.test(n) || /compra|aspel|orden/i.test(n);
+const pareceCompra = (n) => /^[A-Z]{0,3}\d{5,}\.pdf$/i.test(n) || /compra|aspel|orden|^PP[_ -]|\bSPP\b|solicitud/i.test(n);
 
 function CrearDesdeCarpetaModal({ unidad, carpeta, ruta, transacciones, proveedores, alCerrar, onCrear, alLigarExistente }) {
   const [archivos, setArchivos] = useState(null);
@@ -394,7 +489,7 @@ function CrearDesdeCarpetaModal({ unidad, carpeta, ruta, transacciones, proveedo
 
   const procesar = async (bytes, nombre) => {
     setError(""); setDatos(null);
-    const r = await leerCompraAspelPdf(bytes);
+    const r = await leerDocumentoPagoPdf(bytes);
     if (!r.ok) throw new Error(`${nombre}: ${r.error}`);
     setDatos(r); setOrigen(nombre);
   };
@@ -424,7 +519,25 @@ function CrearDesdeCarpetaModal({ unidad, carpeta, ruta, transacciones, proveedo
   const esConcepto = iProv >= 0 && iProv < nombres.length - 1 && !RE_AUX.test(carpeta.nombre.trim());
 
   // Cuentas del proveedor para casar la CLABE
-  const prov = datos?.sae ? proveedores.find((p) => p.unidad === unidad && String(Number(String(p.id_sae || "").replace(/\D/g, "")) || "") === datos.sae) : null;
+  /* Proveedor: por número SAE; si no, por la CLABE registrada; si no, por RFC o nombre. */
+  const [provClabe, setProvClabe] = useState(null);
+  useEffect(() => {
+    setProvClabe(null);
+    if (!datos?.clabe) return;
+    supabase.from("proveedor_cuentas").select("proveedor_id, clabe").ilike("clabe", `%${datos.clabe.slice(-10)}%`)
+      .then(({ data }) => {
+        const ids = new Set((data || []).filter((c) => String(c.clabe || "").replace(/\D/g, "") === datos.clabe).map((c) => c.proveedor_id));
+        setProvClabe(proveedores.find((p) => p.unidad === unidad && ids.has(p.id))?.id || null);
+      });
+  }, [datos?.clabe, unidad]);
+  const provsU = proveedores.filter((p) => p.unidad === unidad);
+  const provSae = datos?.sae ? provsU.find((p) => String(Number(String(p.id_sae || "").replace(/\D/g, "")) || "") === datos.sae) : null;
+  const provRfc = !provSae && datos?.rfc ? provsU.find((p) => String(p.rfc || "").toUpperCase().replace(/[^A-Z0-9&Ñ]/g, "") === datos.rfc) : null;
+  const provCla = !provSae && !provRfc && provClabe ? provsU.find((p) => p.id === provClabe) : null;
+  const provNom = !provSae && !provRfc && !provCla && datos?.proveedor_nombre
+    ? provsU.map((p) => ({ p, s: parecido(datos.proveedor_nombre, p.nombre) })).filter((x) => x.s >= 0.8).sort((a, b) => b.s - a.s)[0]?.p || null : null;
+  const prov = provSae || provRfc || provCla || provNom;
+  const provDe = provSae ? `catálogo (SAE ${datos.sae})` : provRfc ? "catálogo (RFC)" : provCla ? "catálogo (CLABE)" : provNom ? "catálogo (nombre parecido: revísalo)" : "PDF";
   useEffect(() => {
     if (!prov?.id) return;
     supabase.from("proveedor_cuentas").select("id, clabe, banco").eq("proveedor_id", prov.id)
@@ -433,9 +546,11 @@ function CrearDesdeCarpetaModal({ unidad, carpeta, ruta, transacciones, proveedo
 
   let seed = null, filas = [], dupes = [], ventana = null;
   if (datos) {
+    const zonaDoc = datos.zona_txt ? cat.zonas.find((z) => normTxt(z.nombre) === normTxt(datos.zona_txt)) : null;
     const zonasReg = regionRuta ? cat.zonas.filter((z) => normTxt(z.grupo) === normTxt(regionRuta)) : [];
-    const zona = zonasReg.find((z) => normTxt(z.nombre) === normTxt(regionRuta)) || (zonasReg.length === 1 ? zonasReg[0] : null);
-    const proyecto = datos.centro_costo ? cat.proyectos.find((p) => String(p.centro_costo || "").toUpperCase() === datos.centro_costo) : null;
+    const zona = zonaDoc || zonasReg.find((z) => normTxt(z.nombre) === normTxt(regionRuta)) || (zonasReg.length === 1 ? zonasReg[0] : null);
+    const proyecto = (datos.centro_costo ? cat.proyectos.find((p) => String(p.centro_costo || "").toUpperCase() === datos.centro_costo) : null)
+      || (datos.proyecto_txt ? cat.proyectos.find((p) => normTxt(p.nombre) === normTxt(datos.proyecto_txt)) : null);
     const cuenta = datos.clabe ? cat.cuentas.find((c) => String(c.clabe || "").replace(/\D/g, "") === datos.clabe) : null;
     const dia = fechaRuta || datos.fecha_pago || "";
     seed = {
@@ -449,34 +564,44 @@ function CrearDesdeCarpetaModal({ unidad, carpeta, ruta, transacciones, proveedo
       folio_compra_sae: datos.folio_compra || "", folio_factura: datos.referencia || "",
       banco_importado: datos.banco || null, clabe_importada: datos.clabe || null,
       zona: zona?.nombre || "", proyecto: proyecto?.nombre || "",
+      ...(datos.solicitante ? { solicitante: datos.solicitante } : {}),
       partida_id: "",
     };
     const f = (campo, valor, de, aviso) => filas.push({ campo, valor, de, aviso });
     f("Día de pago programado", dia, fechaRuta ? "carpeta" : "PDF",
       fechaRuta && datos.fecha_pago && datos.fecha_pago !== fechaRuta ? `El PDF dice FECHA PAGO ${datos.fecha_pago}; se usa el día de la carpeta.` : "");
-    f("Proveedor", seed.proveedor, prov ? "catálogo (SAE " + datos.sae + ")" : "PDF", prov ? "" : `SAE ${datos.sae || "?"} no está en el catálogo de ${unidad}: elígelo en el formulario.`);
+    f("Proveedor", seed.proveedor, provDe, prov ? "" : datos.sae
+      ? `SAE ${datos.sae} no está en el catálogo de ${unidad}: elígelo en el formulario.`
+      : `"${datos.proveedor_nombre || "?"}" no está en el catálogo de ${unidad} (ni su CLABE): dalo de alta o elígelo en el formulario.`);
     f("Cuenta bancaria", cuenta ? `${cuenta.banco || ""} · ${cuenta.clabe}` : (datos.clabe ? `${datos.banco || ""} · ${datos.clabe}` : ""), cuenta ? "catálogo" : "PDF",
       datos.clabe && !cuenta ? "Esa CLABE no está registrada para el proveedor: elige o da de alta la cuenta." : "");
     f("Concepto", seed.concepto_detallado, esConcepto ? "carpeta" : "PDF", "");
     f("Importe (total)", datos.total != null ? fmtMonto({ importe: datos.total, moneda: seed.moneda }) : "", "PDF", "");
     f("Subtotal / IVA / Ret.", [datos.subtotal, datos.iva, datos.ret_isr, datos.ret_iva].map((v) => (v == null ? "—" : Number(v).toLocaleString("es-MX", { minimumFractionDigits: 2 }))).join(" / "), "PDF", "");
-    f("Folio compra SAE", seed.folio_compra_sae, "PDF", "");
-    f("Folio factura", seed.folio_factura, "PDF (referencia proveedor)", "");
-    f("Zona", seed.zona, regionRuta ? `carpeta (${regionRuta})` : "", regionRuta && !zona ? `La región "${regionRuta}" tiene varias zonas o ninguna: elígela.` : "");
-    f("Proyecto", seed.proyecto, proyecto ? `centro de costo ${datos.centro_costo}` : "",
-      datos.centro_costo && !proyecto ? `El centro de costo ${datos.centro_costo} (${datos.centro_costo_nombre || ""}) no está en el catálogo de proyectos: elígelo.` : "");
+    if (datos.tipo === "aspel") {
+      f("Folio compra SAE", seed.folio_compra_sae, "PDF", "");
+      f("Folio factura", seed.folio_factura, "PDF (referencia proveedor)", "");
+    } else {
+      f("Solicitante", datos.solicitante || "", "PDF", "");
+      if (datos.concepto_pago) f("Concepto de pago (SPP)", datos.concepto_pago, "PDF", "Solo informativo: no se guarda en la transacción.");
+    }
+    f("Zona", seed.zona, zonaDoc ? "PDF" : regionRuta ? `carpeta (${regionRuta})` : "",
+      !zona && (datos.zona_txt || regionRuta) ? `"${datos.zona_txt || regionRuta}" no corresponde a una sola zona del catálogo: elígela.` : "");
+    f("Proyecto", seed.proyecto, proyecto ? (datos.centro_costo && proyecto.centro_costo ? `centro de costo ${datos.centro_costo}` : "PDF") : "",
+      !proyecto && (datos.centro_costo || datos.proyecto_txt)
+        ? `${datos.centro_costo ? `El centro de costo ${datos.centro_costo} (${datos.centro_costo_nombre || ""})` : `El proyecto "${datos.proyecto_txt}"`} no está en el catálogo de proyectos de ${unidad}: elígelo.` : "");
     f("Partida", "", "", "Elígela en el formulario.");
     /* Posibles duplicados: el mismo folio de compra SAE siempre; mismo proveedor e importe
        solo si su día de pago cae cerca de las fechas del documento (recepción, pago, carpeta)
        y no trae ya OTRO folio SAE (sería otra compra: p. ej. el donativo del mes pasado). */
-    const fechasDoc = [datos.fecha_recepcion, datos.fecha_pago, fechaRuta].filter(Boolean).sort();
+    const fechasDoc = [datos.fecha_recepcion, datos.fecha_elaboracion, datos.fecha_pago, fechaRuta].filter(Boolean).sort();
     ventana = fechasDoc.length ? { desde: sumarDias(fechasDoc[0], -20), hasta: sumarDias(fechasDoc[fechasDoc.length - 1], 20) } : null;
     const folio = String(seed.folio_compra_sae || "").trim().toUpperCase();
     dupes = transacciones.filter((t) => {
       if (t.unidad_detectada !== unidad || t.cancelada_en) return false;
       const fTx = String(t.folio_compra_sae || "").trim().toUpperCase();
       if (folio && fTx === folio) return true;
-      if (!prov || t.proveedor_id !== prov.id) return false;
+      if (prov ? t.proveedor_id !== prov.id : !(datos.proveedor_nombre && parecido(datos.proveedor_nombre, t.proveedor) >= 0.6)) return false;
       if (Math.abs((Number(t.importe) || 0) - (Number(datos.total) || 0)) >= 0.01) return false;
       if (folio && fTx && fTx !== folio) return false;
       if (!ventana || !t.dia) return false;
@@ -500,7 +625,7 @@ function CrearDesdeCarpetaModal({ unidad, carpeta, ruta, transacciones, proveedo
         </div>
         <div style={{ overflowY: "auto", padding: "12px 18px", flex: 1 }}>
           {!datos && <>
-            <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 6 }}>1. Elige la compra de Aspel (PDF)</div>
+            <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 6 }}>1. Elige el documento: compra de Aspel o Solicitud de pago (PDF)</div>
             {archivos === null && <div style={{ fontSize: 13, color: T.textFaint }}>Leyendo la carpeta…</div>}
             {archivos && !archivos.length && <div style={{ fontSize: 13, color: T.textFaint }}>No hay PDF en esta carpeta.</div>}
             {(archivos || []).map((a) => (
@@ -508,7 +633,7 @@ function CrearDesdeCarpetaModal({ unidad, carpeta, ruta, transacciones, proveedo
                        background: elegido === a.id ? `${T.accent}1f` : "transparent", borderBottom: `1px solid ${T.borderSoft}` }}>
                 <input type="radio" name="pdf-aspel" checked={elegido === a.id} onChange={() => setElegido(a.id)} />
                 <span style={{ fontSize: 14, flex: 1 }}>{a.nombre}</span>
-                {pareceCompra(a.nombre) && <span style={{ fontSize: 11, color: T.green }}>parece compra</span>}
+                {pareceCompra(a.nombre) && <span style={{ fontSize: 11, color: T.green }}>parece documento de pago</span>}
                 <span style={{ fontSize: 12, color: T.textFaint }}>{fmtTam(a.tamano)}</span>
               </label>
             ))}
@@ -867,7 +992,7 @@ function ArbolDrive({ unidad, transacciones = [], proveedores = [], onCrearTrans
           {avisoSubida(it.id)}
         </div>
         {it.carpeta && !it.ligada && onCrearTransaccion && (
-          <Button variant="ghost" title="Crear una transacción con los datos de la compra de Aspel que está en esta carpeta"
+          <Button variant="ghost" title="Crear una transacción con los datos de la compra de Aspel o la Solicitud de pago que está en esta carpeta"
             onClick={(e) => { e.stopPropagation(); setCrearDesde({ carpeta: { id: it.id, nombre: it.nombre }, ruta, recargar: actual }); }}>➕ Crear</Button>
         )}
         {it.carpeta && !it.ligada && (
@@ -941,7 +1066,7 @@ function ArbolDrive({ unidad, transacciones = [], proveedores = [], onCrearTrans
               </div>
               {!busq && <>
                 {ruta.length > 0 && !ligadaActual && onCrearTransaccion && (
-                  <Button variant="ghost" title="Crear una transacción con los datos de la compra de Aspel de esta carpeta"
+                  <Button variant="ghost" title="Crear una transacción con los datos de la compra de Aspel o la Solicitud de pago de esta carpeta"
                     onClick={() => setCrearDesde({ carpeta: ruta[ruta.length - 1], ruta: ruta.slice(0, -1), recargar: ruta.length > 1 ? ruta[ruta.length - 2].id : "raiz" })}>➕ Crear transacción</Button>
                 )}
                 {ruta.length > 0 && !ligadaActual && (

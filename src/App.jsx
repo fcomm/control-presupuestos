@@ -402,8 +402,9 @@ const uid = () => {
 // MINOR = feature nueva, PATCH = fix/ajuste menor. Se muestra en el header de
 // la app y debe ir en el nombre del archivo que se comparte (App-v1.5.0.jsx).
 // ----------------------------------------------------------------------
-const APP_VERSION = "3.67.1";
+const APP_VERSION = "3.68.0";
 const CHANGELOG = [
+  { v: "3.68.0", desc: "Crear transacción desde carpeta: también lee la Solicitud de Pago a Proveedores (CTXRGI_COM_005): proveedor por SAE, RFC, CLABE o nombre; zona, proyecto y solicitante del documento; desglose e importe de la tabla de partidas." },
   { v: "3.67.1", desc: "Crear transacción desde carpeta: los posibles duplicados se acotan a ±20 días de las fechas del documento y se descartan los que traen otro folio SAE; el concepto ya no se toma de la carpeta del proveedor (el mes 12-DIC se confundía con un proveedor)." },
   { v: "3.67.0", desc: "Carpetas en Drive: Crear transacción desde una carpeta. Lee la compra de Aspel SAE (PDF) de la carpeta o arrastrada desde la computadora, abre Nueva transacción prellenada (proveedor por SAE, cuenta por CLABE, importe y desglose, folios SAE y factura, día y zona por la ruta, proyecto por centro de costo), avisa de posibles duplicados y liga la carpeta al guardar." },
   { v: "3.66.0", desc: "Carpetas en Drive: botón 🔗 Ligar para ligar una carpeta a una transacción desde el explorador, con sugerencias por día y proveedor." },

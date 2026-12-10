@@ -692,8 +692,12 @@ function CrearDesdeCarpetaModal({ unidad, carpeta, ruta, transacciones, proveedo
 /* v3.66.0 — Ligar a mano una carpeta del explorador con una transacción.
    Propone primero las del mismo día (DDMMAA de la ruta) y proveedor (número SAE). */
 function LigarCarpetaModal({ unidad, carpeta, ruta, transacciones, proveedores, alCerrar, alLigar }) {
+  /* v3.69.0: búsqueda más fácil. Filtros por lo que dice la ruta (proveedor, día, región),
+     sección "Más probables", buscador por palabras (folio, concepto, proveedor, importe) y
+     ocultar las que ya tienen carpeta. */
   const [texto, setTexto] = useState("");
   const [ligadas, setLigadas] = useState(null);
+  const [zonas, setZonas] = useState([]);
   const [elegida, setElegida] = useState("");
   const [copiar, setCopiar] = useState(true);
   const [trabajando, setTrabajando] = useState(false);
@@ -701,32 +705,54 @@ function LigarCarpetaModal({ unidad, carpeta, ruta, transacciones, proveedores, 
   useEffect(() => {
     supabase.from("drive_prog_carpetas").select("transaccion_id, carpeta_id, ruta").eq("unidad", unidad)
       .then(({ data }) => setLigadas(data || []));
+    supabase.from("zonas").select("nombre, grupo").eq("unidad", unidad).then(({ data }) => setZonas(data || []));
   }, [unidad]);
 
   const nombres = [...ruta.map((x) => x.nombre), carpeta.nombre];
   const fecha = nombres.map(fechaDeCarpeta).find((f) => f && Number(f.slice(5, 7)) >= 1 && Number(f.slice(5, 7)) <= 12) || "";
-  const provCarpeta = [...nombres].reverse().find(esProvNombre) || "";
-  const mSae = provCarpeta.match(/(\d{1,6})\s*[-\s]/);
+  const iProv = nombres.findIndex(esProvNombre);
+  const provCarpeta = iProv >= 0 ? nombres[iProv] : "";
+  const mSae = provCarpeta.match(/(\d{1,6})\s*[-\s]\s*(.*)$/);
   const sae = mSae ? String(Number(mSae[1])) : "";
+  const provTxt = mSae ? mSae[2].replace(/[()]/g, " ").trim() : "";
+  const region = iProv > 0 && !/\d{6}/.test(nombres[iProv - 1]) ? nombres[iProv - 1] : "";
+  const grupoDe = new Map(zonas.map((z) => [normTxt(z.nombre), normTxt(z.grupo)]));
   const provPorId = new Map(proveedores.map((p) => [p.id, p]));
   const yaDe = new Map((ligadas || []).map((l) => [l.transaccion_id, l]));
   const ligadaA = (ligadas || []).find((l) => l.carpeta_id === carpeta.id);
 
-  const q = normTxt(texto);
-  const lista = transacciones
+  const [fProv, setFProv] = useState(true);
+  const [fDia, setFDia] = useState(true);
+  const [fSinCarpeta, setFSinCarpeta] = useState(true);
+  const usaProv = fProv && !!(sae || provTxt);
+  const usaDia = fDia && !!fecha;
+
+  const palabras = normTxt(texto).split(" ").filter(Boolean);
+  const base = transacciones
     .filter((t) => t.unidad_detectada === unidad && !t.cancelada_en)
     .map((t) => {
       const p = provPorId.get(t.proveedor_id);
       const saeTx = p?.id_sae ? String(Number(String(p.id_sae).replace(/\D/g, "")) || "") : "";
+      const mismoProv = (!!sae && saeTx === sae) || (!!provTxt && parecido(provTxt, p?.nombre || t.proveedor) >= 0.6);
       const mismoDia = !!fecha && t.dia === fecha;
-      const mismoProv = !!sae && saeTx === sae;
-      const score = (mismoDia ? 2 : 0) + (mismoProv ? 2 : 0) + parecido(carpeta.nombre, t.concepto_detallado);
-      return { t, p, mismoDia, mismoProv, score };
-    })
-    .filter(({ t, p }) => !q || normTxt(`${t.folio_transaccion} ${t.concepto_detallado} ${p?.nombre || t.proveedor} ${t.dia}`).includes(q))
-    .filter((x) => q || x.mismoDia || x.mismoProv)
-    .sort((a, b) => b.score - a.score || String(b.t.dia || "").localeCompare(String(a.t.dia || "")))
-    .slice(0, 60);
+      const mismaRegion = !!region && grupoDe.get(normTxt(t.zona)) === normTxt(region);
+      const parConcepto = parecido(carpeta.nombre, t.concepto_detallado);
+      const score = (mismoProv ? 3 : 0) + (mismoDia ? 2 : 0) + (mismaRegion ? 1 : 0) + parConcepto;
+      const imp = Number(t.importe) || 0;
+      const hay = normTxt(`${t.folio_transaccion} ${t.concepto_detallado} ${p?.nombre || t.proveedor} ${t.dia} ${t.folio_compra_sae || ""} ${t.folio_factura || ""} ${imp.toFixed(2)} ${Math.round(imp)}`);
+      return { t, p, mismoProv, mismoDia, mismaRegion, score, hay, ya: yaDe.get(t.id) };
+    });
+  const filtradas = base
+    .filter((x) => palabras.every((w) => x.hay.includes(w) || x.hay.replace(/ /g, "").includes(w)))
+    .filter((x) => !usaProv || x.mismoProv)
+    .filter((x) => !usaDia || x.mismoDia)
+    .filter((x) => !fSinCarpeta || !x.ya)
+    .sort((a, b) => b.score - a.score || String(b.t.dia || "").localeCompare(String(a.t.dia || "")));
+  const probables = filtradas.filter((x) => x.mismoProv && x.mismoDia);
+  const otras = filtradas.filter((x) => !(x.mismoProv && x.mismoDia)).slice(0, 80);
+  useEffect(() => {
+    if (!elegida && probables.length === 1 && !probables[0].ya) setElegida(probables[0].t.id);
+  }, [probables.length, probables[0]?.t.id]);
 
   const ligar = async () => {
     if (!elegida) return;
@@ -736,56 +762,84 @@ function LigarCarpetaModal({ unidad, carpeta, ruta, transacciones, proveedores, 
       alLigar?.();
     } catch (e) { setError(e.message || String(e)); setTrabajando(false); }
   };
-  const elegidaTx = lista.find((x) => x.t.id === elegida)?.t;
+  const elegidaTx = base.find((x) => x.t.id === elegida)?.t;
   const cambia = elegida && yaDe.get(elegida);
+
+  const chip = (activo, set, texto, deshab) => (
+    <button type="button" disabled={deshab} onClick={() => set((v) => !v)}
+      style={{ fontSize: 12.5, padding: "4px 11px", borderRadius: 14, cursor: deshab ? "default" : "pointer", opacity: deshab ? 0.45 : 1,
+               border: `1px solid ${activo && !deshab ? T.accent : T.border}`, background: activo && !deshab ? `${T.accent}1f` : "transparent",
+               color: activo && !deshab ? T.accent : T.textDim, fontWeight: activo && !deshab ? 600 : 400 }}>
+      {activo && !deshab ? "✓ " : ""}{texto}
+    </button>
+  );
+  const razon = (ok, txt) => ok && (
+    <span style={{ fontSize: 11, padding: "1px 7px", borderRadius: 10, background: `${T.green}22`, color: T.green, whiteSpace: "nowrap" }}>{txt}</span>
+  );
+  const fila = ({ t, p, mismoProv, mismoDia, mismaRegion, ya }) => {
+    const sel = elegida === t.id;
+    return (
+      <label key={t.id} style={{ display: "flex", gap: 10, alignItems: "flex-start", padding: "9px 10px", borderRadius: 8, cursor: "pointer",
+               borderBottom: `1px solid ${T.borderSoft}`, background: sel ? `${T.accent}1f` : "transparent" }}>
+        <input type="radio" name="tx-ligar" checked={sel} onChange={() => setElegida(t.id)} style={{ marginTop: 4 }} />
+        <div style={{ flex: 1, minWidth: 0 }}>
+          <div style={{ display: "flex", gap: 10, alignItems: "baseline" }}>
+            <div style={{ fontSize: 14, flex: 1, minWidth: 0 }}>
+              <b>{t.folio_transaccion || "(borrador)"}</b> · {t.concepto_detallado || "sin concepto"}
+            </div>
+            <div style={{ fontSize: 14, fontWeight: 700, whiteSpace: "nowrap" }}>{fmtMonto(t)}</div>
+          </div>
+          <div style={{ fontSize: 12, color: T.textFaint, display: "flex", gap: 6, flexWrap: "wrap", marginTop: 3, alignItems: "center" }}>
+            <span>{p?.nombre || t.proveedor || "sin proveedor"}</span>
+            <span>· {t.dia || "sin día"}</span>
+            {t.zona && <span>· {t.zona}</span>}
+            {razon(mismoProv, "mismo proveedor")}
+            {razon(mismoDia, "mismo día")}
+            {razon(mismaRegion, "misma región")}
+            {ya && <span style={{ color: T.amberDim }}>· ya tiene carpeta: {ya.ruta || "otra"}</span>}
+          </div>
+        </div>
+      </label>
+    );
+  };
 
   return (
     <div onClick={alCerrar} style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.4)", zIndex: 1000, display: "flex", alignItems: "center", justifyContent: "center", padding: 20 }}>
-      <div onClick={(e) => e.stopPropagation()} style={{ background: T.panel, border: `1px solid ${T.border}`, borderRadius: 12, width: "min(760px, 100%)", maxHeight: "86vh", display: "flex", flexDirection: "column" }}>
+      <div onClick={(e) => e.stopPropagation()} style={{ background: T.panel, border: `1px solid ${T.border}`, borderRadius: 12, width: "min(820px, 100%)", maxHeight: "88vh", display: "flex", flexDirection: "column" }}>
         <div style={{ padding: "14px 18px", borderBottom: `1px solid ${T.border}` }}>
           <div style={{ fontSize: 16, fontWeight: 700 }}>🔗 Ligar carpeta a una transacción</div>
-          <div style={{ fontSize: 12.5, color: T.textDim, marginTop: 4 }}>
-            {nombres.join(" › ")}
-          </div>
+          <div style={{ fontSize: 12.5, color: T.textDim, marginTop: 4 }}>{nombres.join(" › ")}</div>
           {ligadaA && (
             <div style={{ fontSize: 12.5, color: T.amberDim, marginTop: 6 }}>
               Esta carpeta ya está ligada a otra transacción. Primero quítale la liga desde esa transacción.
             </div>
           )}
           <TextInput value={texto} onChange={(e) => setTexto(e.target.value)} autoFocus
-            placeholder="Buscar por folio, concepto o proveedor…" style={{ width: "100%", marginTop: 10, fontSize: 14, padding: "8px 10px" }} />
-          {!texto && (
-            <div style={{ fontSize: 12, color: T.textFaint, marginTop: 6 }}>
-              {fecha || sae
-                ? <>Sugeridas: {fecha && <>día <b>{fecha}</b></>}{fecha && sae && " y/o "}{sae && <>proveedor SAE <b>{sae}</b></>}. Escribe para buscar en todas.</>
-                : "No pude deducir día ni proveedor por la ruta: escribe para buscar."}
-            </div>
-          )}
+            placeholder="Buscar: folio, concepto, proveedor o importe (p. ej. 3097, telefonía, DIC26-030)…" style={{ width: "100%", marginTop: 10, fontSize: 14, padding: "8px 10px" }} />
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 8, alignItems: "center" }}>
+            {chip(fProv, setFProv, `Proveedor ${sae ? `SAE ${sae}` : ""}${provTxt ? ` · ${provTxt.slice(0, 24)}` : ""}`.trim(), !(sae || provTxt))}
+            {chip(fDia, setFDia, fecha ? `Día ${fecha}` : "Día", !fecha)}
+            {chip(fSinCarpeta, setFSinCarpeta, "Sin carpeta")}
+            <span style={{ fontSize: 12, color: T.textFaint, marginLeft: "auto" }}>
+              {ligadas === null ? "" : `${filtradas.length} transacción(es)`}
+            </span>
+          </div>
         </div>
         <div style={{ overflowY: "auto", padding: 8, flex: 1 }}>
           {ligadas === null && <div style={{ fontSize: 13, color: T.textFaint, padding: 10 }}>Cargando…</div>}
-          {ligadas !== null && !lista.length && <div style={{ fontSize: 13, color: T.textFaint, padding: 10 }}>Sin transacciones que coincidan.</div>}
-          {ligadas !== null && lista.map(({ t, p, mismoDia, mismoProv }) => {
-            const ya = yaDe.get(t.id);
-            const sel = elegida === t.id;
-            return (
-              <label key={t.id} style={{ display: "flex", gap: 10, alignItems: "flex-start", padding: "8px 10px", borderRadius: 8, cursor: "pointer",
-                       borderBottom: `1px solid ${T.borderSoft}`, background: sel ? `${T.accent}1f` : "transparent" }}>
-                <input type="radio" name="tx-ligar" checked={sel} onChange={() => setElegida(t.id)} style={{ marginTop: 4 }} />
-                <div style={{ flex: 1, minWidth: 0 }}>
-                  <div style={{ fontSize: 14, fontWeight: 600 }}>
-                    {t.folio_transaccion || "(sin folio)"} · <span style={{ fontWeight: 400 }}>{t.concepto_detallado || "sin concepto"}</span>
-                  </div>
-                  <div style={{ fontSize: 12, color: T.textFaint, display: "flex", gap: 8, flexWrap: "wrap", marginTop: 2 }}>
-                    <span style={{ color: mismoProv ? T.green : undefined }}>{p?.nombre || t.proveedor || "sin proveedor"}</span>
-                    <span style={{ color: mismoDia ? T.green : undefined }}>· {t.dia || "sin día"}</span>
-                    <span>· {fmtMonto(t)}</span>
-                    {ya && <span style={{ color: T.amberDim }}>· ya tiene carpeta: {ya.ruta || "otra"}</span>}
-                  </div>
-                </div>
-              </label>
-            );
-          })}
+          {ligadas !== null && !filtradas.length && (
+            <div style={{ fontSize: 13, color: T.textFaint, padding: 10 }}>
+              Sin transacciones con esos filtros. Quita alguno de arriba (proveedor, día o sin carpeta) para ver más.
+            </div>
+          )}
+          {ligadas !== null && probables.length > 0 && <>
+            <div style={{ fontSize: 11.5, fontWeight: 700, color: T.green, textTransform: "uppercase", letterSpacing: "0.05em", padding: "6px 10px" }}>Más probables</div>
+            {probables.map(fila)}
+          </>}
+          {ligadas !== null && otras.length > 0 && <>
+            {probables.length > 0 && <div style={{ fontSize: 11.5, fontWeight: 700, color: T.textFaint, textTransform: "uppercase", letterSpacing: "0.05em", padding: "12px 10px 6px" }}>Otras</div>}
+            {otras.map(fila)}
+          </>}
         </div>
         <div style={{ padding: "12px 18px", borderTop: `1px solid ${T.border}`, display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
           <label style={{ fontSize: 12.5, color: T.textDim, display: "flex", gap: 6, alignItems: "center", flex: 1, minWidth: 220 }}>

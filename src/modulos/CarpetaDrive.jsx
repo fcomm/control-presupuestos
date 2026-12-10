@@ -359,6 +359,11 @@ function parseCompraAspel(items) {
 }
 
 const b64aBytes = (b64) => { const s = atob(b64); const u = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) u[i] = s.charCodeAt(i); return u; };
+/* Nombre de carpeta de proveedor ("00003 INTEGRON", "3-TELEFONOS…", "REVISANDO (00325-…)"),
+   sin confundirlo con el mes ("12-DIC"), el año o el día ("Pagos CTM 151226"). */
+const esMesNombre = (n) => /^\s*\d{1,2}\s*[-_ ]\s*[A-Za-zÁÉÍÓÚáéíóú]{3,}\.?\s*$/.test(String(n || ""));
+const esProvNombre = (n) => /^\s*(REVISANDO\s*\(\s*)?\d{1,6}\s*[-\s]/i.test(String(n || "")) && !esMesNombre(n) && !/\d{6}/.test(String(n || "")) && !/^\d{4}$/.test(String(n || "").trim());
+const sumarDias = (iso, d) => { const x = new Date(iso + "T12:00:00"); x.setDate(x.getDate() + d); return x.toISOString().slice(0, 10); };
 const pareceCompra = (n) => /^[A-Z]{0,3}\d{5,}\.pdf$/i.test(n) || /compra|aspel|orden/i.test(n);
 
 function CrearDesdeCarpetaModal({ unidad, carpeta, ruta, transacciones, proveedores, alCerrar, onCrear, alLigarExistente }) {
@@ -414,7 +419,7 @@ function CrearDesdeCarpetaModal({ unidad, carpeta, ruta, transacciones, proveedo
   // Datos de la ruta de la carpeta
   const nombres = [...ruta.map((x) => x.nombre), carpeta.nombre];
   const fechaRuta = nombres.map(fechaDeCarpeta).find((f) => f && Number(f.slice(5, 7)) >= 1 && Number(f.slice(5, 7)) <= 12) || "";
-  const iProv = nombres.findIndex((n) => /^\s*(REVISANDO\s*\(\s*)?\d{1,6}\s*[-\s]/i.test(n));
+  const iProv = nombres.findIndex(esProvNombre);
   const regionRuta = iProv > 0 && !/\d{6}/.test(nombres[iProv - 1]) ? nombres[iProv - 1] : "";
   const esConcepto = iProv >= 0 && iProv < nombres.length - 1 && !RE_AUX.test(carpeta.nombre.trim());
 
@@ -426,7 +431,7 @@ function CrearDesdeCarpetaModal({ unidad, carpeta, ruta, transacciones, proveedo
       .then(({ data }) => setCat((c) => ({ ...c, cuentas: data || [] })));
   }, [prov?.id]);
 
-  let seed = null, filas = [], dupes = [];
+  let seed = null, filas = [], dupes = [], ventana = null;
   if (datos) {
     const zonasReg = regionRuta ? cat.zonas.filter((z) => normTxt(z.grupo) === normTxt(regionRuta)) : [];
     const zona = zonasReg.find((z) => normTxt(z.nombre) === normTxt(regionRuta)) || (zonasReg.length === 1 ? zonasReg[0] : null);
@@ -461,11 +466,22 @@ function CrearDesdeCarpetaModal({ unidad, carpeta, ruta, transacciones, proveedo
     f("Proyecto", seed.proyecto, proyecto ? `centro de costo ${datos.centro_costo}` : "",
       datos.centro_costo && !proyecto ? `El centro de costo ${datos.centro_costo} (${datos.centro_costo_nombre || ""}) no está en el catálogo de proyectos: elígelo.` : "");
     f("Partida", "", "", "Elígela en el formulario.");
-    // Posibles duplicados
-    dupes = transacciones.filter((t) => t.unidad_detectada === unidad && !t.cancelada_en && (
-      (seed.folio_compra_sae && String(t.folio_compra_sae || "").trim().toUpperCase() === seed.folio_compra_sae.toUpperCase())
-      || (prov && t.proveedor_id === prov.id && Math.abs((Number(t.importe) || 0) - (Number(datos.total) || 0)) < 0.01)
-    )).slice(0, 5);
+    /* Posibles duplicados: el mismo folio de compra SAE siempre; mismo proveedor e importe
+       solo si su día de pago cae cerca de las fechas del documento (recepción, pago, carpeta)
+       y no trae ya OTRO folio SAE (sería otra compra: p. ej. el donativo del mes pasado). */
+    const fechasDoc = [datos.fecha_recepcion, datos.fecha_pago, fechaRuta].filter(Boolean).sort();
+    ventana = fechasDoc.length ? { desde: sumarDias(fechasDoc[0], -20), hasta: sumarDias(fechasDoc[fechasDoc.length - 1], 20) } : null;
+    const folio = String(seed.folio_compra_sae || "").trim().toUpperCase();
+    dupes = transacciones.filter((t) => {
+      if (t.unidad_detectada !== unidad || t.cancelada_en) return false;
+      const fTx = String(t.folio_compra_sae || "").trim().toUpperCase();
+      if (folio && fTx === folio) return true;
+      if (!prov || t.proveedor_id !== prov.id) return false;
+      if (Math.abs((Number(t.importe) || 0) - (Number(datos.total) || 0)) >= 0.01) return false;
+      if (folio && fTx && fTx !== folio) return false;
+      if (!ventana || !t.dia) return false;
+      return t.dia >= ventana.desde && t.dia <= ventana.hasta;
+    }).slice(0, 5);
   }
 
   const zonaSoltar = {
@@ -512,7 +528,7 @@ function CrearDesdeCarpetaModal({ unidad, carpeta, ruta, transacciones, proveedo
             </div>
             {dupes.length > 0 && (
               <div style={{ border: `1px solid ${T.amber}`, borderRadius: 8, padding: "8px 12px", marginBottom: 10, fontSize: 12.5 }}>
-                <b style={{ color: T.amberDim }}>⚠ Ya hay transacciones parecidas</b> (mismo folio SAE, o mismo proveedor e importe):
+                <b style={{ color: T.amberDim }}>⚠ Ya hay transacciones parecidas</b> (mismo folio SAE, o mismo proveedor e importe con día de pago{ventana ? ` del ${ventana.desde} al ${ventana.hasta}` : ""} y sin otro folio SAE):
                 {dupes.map((t) => (
                   <div key={t.id} style={{ display: "flex", gap: 8, alignItems: "center", marginTop: 4 }}>
                     <span style={{ flex: 1 }}>{t.folio_transaccion || "(borrador)"} · {t.concepto_detallado || ""} · {fmtMonto(t)} · {t.dia || ""}{t.folio_compra_sae ? ` · SAE ${t.folio_compra_sae}` : ""}</span>
@@ -564,7 +580,7 @@ function LigarCarpetaModal({ unidad, carpeta, ruta, transacciones, proveedores, 
 
   const nombres = [...ruta.map((x) => x.nombre), carpeta.nombre];
   const fecha = nombres.map(fechaDeCarpeta).find((f) => f && Number(f.slice(5, 7)) >= 1 && Number(f.slice(5, 7)) <= 12) || "";
-  const provCarpeta = [...nombres].reverse().find((n) => /^\s*(REVISANDO\s*\(\s*)?\d{1,6}\s*[-\s]/i.test(n)) || "";
+  const provCarpeta = [...nombres].reverse().find(esProvNombre) || "";
   const mSae = provCarpeta.match(/(\d{1,6})\s*[-\s]/);
   const sae = mSae ? String(Number(mSae[1])) : "";
   const provPorId = new Map(proveedores.map((p) => [p.id, p]));

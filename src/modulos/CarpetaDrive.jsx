@@ -257,7 +257,120 @@ const fmtMonto = (t) => `$${(Number(t.importe) || 0).toLocaleString("es-MX", { m
 const fmtTam = (b) => (b == null ? "" : b < 1024 ? `${b} B` : b < 1048576 ? `${(b / 1024).toFixed(0)} KB` : `${(b / 1048576).toFixed(1)} MB`);
 const fmtMod = (iso) => { if (!iso) return ""; const d = new Date(iso); return isNaN(d) ? "" : d.toLocaleDateString("es-MX", { day: "2-digit", month: "short", year: "2-digit" }); };
 
-function ArbolDrive({ unidad }) {
+/* v3.66.0 — Ligar a mano una carpeta del explorador con una transacción.
+   Propone primero las del mismo día (DDMMAA de la ruta) y proveedor (número SAE). */
+function LigarCarpetaModal({ unidad, carpeta, ruta, transacciones, proveedores, alCerrar, alLigar }) {
+  const [texto, setTexto] = useState("");
+  const [ligadas, setLigadas] = useState(null);
+  const [elegida, setElegida] = useState("");
+  const [copiar, setCopiar] = useState(true);
+  const [trabajando, setTrabajando] = useState(false);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    supabase.from("drive_prog_carpetas").select("transaccion_id, carpeta_id, ruta").eq("unidad", unidad)
+      .then(({ data }) => setLigadas(data || []));
+  }, [unidad]);
+
+  const nombres = [...ruta.map((x) => x.nombre), carpeta.nombre];
+  const fecha = nombres.map(fechaDeCarpeta).find((f) => f && Number(f.slice(5, 7)) >= 1 && Number(f.slice(5, 7)) <= 12) || "";
+  const provCarpeta = [...nombres].reverse().find((n) => /^\s*(REVISANDO\s*\(\s*)?\d{1,6}\s*[-\s]/i.test(n)) || "";
+  const mSae = provCarpeta.match(/(\d{1,6})\s*[-\s]/);
+  const sae = mSae ? String(Number(mSae[1])) : "";
+  const provPorId = new Map(proveedores.map((p) => [p.id, p]));
+  const yaDe = new Map((ligadas || []).map((l) => [l.transaccion_id, l]));
+  const ligadaA = (ligadas || []).find((l) => l.carpeta_id === carpeta.id);
+
+  const q = normTxt(texto);
+  const lista = transacciones
+    .filter((t) => t.unidad_detectada === unidad && !t.cancelada_en)
+    .map((t) => {
+      const p = provPorId.get(t.proveedor_id);
+      const saeTx = p?.id_sae ? String(Number(String(p.id_sae).replace(/\D/g, "")) || "") : "";
+      const mismoDia = !!fecha && t.dia === fecha;
+      const mismoProv = !!sae && saeTx === sae;
+      const score = (mismoDia ? 2 : 0) + (mismoProv ? 2 : 0) + parecido(carpeta.nombre, t.concepto_detallado);
+      return { t, p, mismoDia, mismoProv, score };
+    })
+    .filter(({ t, p }) => !q || normTxt(`${t.folio_transaccion} ${t.concepto_detallado} ${p?.nombre || t.proveedor} ${t.dia}`).includes(q))
+    .filter((x) => q || x.mismoDia || x.mismoProv)
+    .sort((a, b) => b.score - a.score || String(b.t.dia || "").localeCompare(String(a.t.dia || "")))
+    .slice(0, 60);
+
+  const ligar = async () => {
+    if (!elegida) return;
+    setTrabajando(true); setError("");
+    try {
+      await invocarDrive({ accion: "ligar", transaccion_id: elegida, carpeta: carpeta.id, copiar });
+      alLigar?.();
+    } catch (e) { setError(e.message || String(e)); setTrabajando(false); }
+  };
+  const elegidaTx = lista.find((x) => x.t.id === elegida)?.t;
+  const cambia = elegida && yaDe.get(elegida);
+
+  return (
+    <div onClick={alCerrar} style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.4)", zIndex: 1000, display: "flex", alignItems: "center", justifyContent: "center", padding: 20 }}>
+      <div onClick={(e) => e.stopPropagation()} style={{ background: T.panel, border: `1px solid ${T.border}`, borderRadius: 12, width: "min(760px, 100%)", maxHeight: "86vh", display: "flex", flexDirection: "column" }}>
+        <div style={{ padding: "14px 18px", borderBottom: `1px solid ${T.border}` }}>
+          <div style={{ fontSize: 16, fontWeight: 700 }}>🔗 Ligar carpeta a una transacción</div>
+          <div style={{ fontSize: 12.5, color: T.textDim, marginTop: 4 }}>
+            {nombres.join(" › ")}
+          </div>
+          {ligadaA && (
+            <div style={{ fontSize: 12.5, color: T.amberDim, marginTop: 6 }}>
+              Esta carpeta ya está ligada a otra transacción. Primero quítale la liga desde esa transacción.
+            </div>
+          )}
+          <TextInput value={texto} onChange={(e) => setTexto(e.target.value)} autoFocus
+            placeholder="Buscar por folio, concepto o proveedor…" style={{ width: "100%", marginTop: 10, fontSize: 14, padding: "8px 10px" }} />
+          {!texto && (
+            <div style={{ fontSize: 12, color: T.textFaint, marginTop: 6 }}>
+              {fecha || sae
+                ? <>Sugeridas: {fecha && <>día <b>{fecha}</b></>}{fecha && sae && " y/o "}{sae && <>proveedor SAE <b>{sae}</b></>}. Escribe para buscar en todas.</>
+                : "No pude deducir día ni proveedor por la ruta: escribe para buscar."}
+            </div>
+          )}
+        </div>
+        <div style={{ overflowY: "auto", padding: 8, flex: 1 }}>
+          {ligadas === null && <div style={{ fontSize: 13, color: T.textFaint, padding: 10 }}>Cargando…</div>}
+          {ligadas !== null && !lista.length && <div style={{ fontSize: 13, color: T.textFaint, padding: 10 }}>Sin transacciones que coincidan.</div>}
+          {ligadas !== null && lista.map(({ t, p, mismoDia, mismoProv }) => {
+            const ya = yaDe.get(t.id);
+            const sel = elegida === t.id;
+            return (
+              <label key={t.id} style={{ display: "flex", gap: 10, alignItems: "flex-start", padding: "8px 10px", borderRadius: 8, cursor: "pointer",
+                       borderBottom: `1px solid ${T.borderSoft}`, background: sel ? `${T.accent}1f` : "transparent" }}>
+                <input type="radio" name="tx-ligar" checked={sel} onChange={() => setElegida(t.id)} style={{ marginTop: 4 }} />
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <div style={{ fontSize: 14, fontWeight: 600 }}>
+                    {t.folio_transaccion || "(sin folio)"} · <span style={{ fontWeight: 400 }}>{t.concepto_detallado || "sin concepto"}</span>
+                  </div>
+                  <div style={{ fontSize: 12, color: T.textFaint, display: "flex", gap: 8, flexWrap: "wrap", marginTop: 2 }}>
+                    <span style={{ color: mismoProv ? T.green : undefined }}>{p?.nombre || t.proveedor || "sin proveedor"}</span>
+                    <span style={{ color: mismoDia ? T.green : undefined }}>· {t.dia || "sin día"}</span>
+                    <span>· {fmtMonto(t)}</span>
+                    {ya && <span style={{ color: T.amberDim }}>· ya tiene carpeta: {ya.ruta || "otra"}</span>}
+                  </div>
+                </div>
+              </label>
+            );
+          })}
+        </div>
+        <div style={{ padding: "12px 18px", borderTop: `1px solid ${T.border}`, display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
+          <label style={{ fontSize: 12.5, color: T.textDim, display: "flex", gap: 6, alignItems: "center", flex: 1, minWidth: 220 }}>
+            <input type="checkbox" checked={copiar} onChange={(e) => setCopiar(e.target.checked)} />
+            Copiar a la carpeta los archivos de la transacción (factura, XML, soportes…)
+          </label>
+          {error && <div style={{ fontSize: 12.5, color: T.red, width: "100%" }}>{error}</div>}
+          {cambia && <div style={{ fontSize: 12, color: T.amberDim, width: "100%" }}>{elegidaTx?.folio_transaccion} ya estaba ligada a otra carpeta: la liga se moverá a esta (la otra carpeta no se borra).</div>}
+          <Button variant="ghost" onClick={alCerrar} disabled={trabajando}>Cancelar</Button>
+          <Button onClick={ligar} disabled={!elegida || trabajando || !!ligadaA}>{trabajando ? "Ligando…" : "Ligar"}</Button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function ArbolDrive({ unidad, transacciones = [], proveedores = [] }) {
   /* v3.65.0 — Explorador de dos paneles: a la izquierda las carpetas (árbol), a la derecha
      el contenido de la carpeta elegida, con ruta, buscador y zona para soltar archivos. */
   const [nodos, setNodos] = useState({});          // carpeta_id ("raiz" para la raíz) -> { cargando, items, error }
@@ -266,6 +379,7 @@ function ArbolDrive({ unidad }) {
   const [recarga, setRecarga] = useState(0);
   const [ruta, setRuta] = useState([]);            // [{ id, nombre }] desde la raíz (sin incluirla) hasta la carpeta actual
   const [marcado, setMarcado] = useState(null);    // archivo resaltado al llegar desde la búsqueda
+  const [ligarCarpeta, setLigarCarpeta] = useState(null); // { carpeta, ruta, recargar }
   const actual = ruta.length ? ruta[ruta.length - 1].id : "raiz";
 
   const cargar = async (id) => {
@@ -444,6 +558,10 @@ function ArbolDrive({ unidad }) {
           </div>
           {avisoSubida(it.id)}
         </div>
+        {it.carpeta && !it.ligada && (
+          <Button variant="ghost" title="Ligar esta carpeta a una transacción"
+            onClick={(e) => { e.stopPropagation(); setLigarCarpeta({ carpeta: { id: it.id, nombre: it.nombre }, ruta, recargar: actual }); }}>🔗 Ligar</Button>
+        )}
         {it.carpeta && (
           <Button variant="ghost" title="Subir archivos a esta carpeta" onClick={(e) => { e.stopPropagation(); elegirArchivos(it.id); }}>⬆ Subir</Button>
         )}
@@ -455,6 +573,8 @@ function ArbolDrive({ unidad }) {
     );
   };
 
+  const padreActual = ruta.length > 1 ? ruta[ruta.length - 2].id : "raiz";
+  const ligadaActual = ruta.length ? (nodos[padreActual]?.items || []).find((x) => x.id === actual)?.ligada : null;
   const r = nodos.raiz;
   const carpetasRaiz = (r?.items || []).filter((x) => x.carpeta);
   const items = contenido?.items || [];
@@ -508,6 +628,15 @@ function ArbolDrive({ unidad }) {
                 </>}
               </div>
               {!busq && <>
+                {ruta.length > 0 && !ligadaActual && (
+                  <Button variant="ghost" title="Ligar la carpeta abierta a una transacción"
+                    onClick={() => setLigarCarpeta({ carpeta: ruta[ruta.length - 1], ruta: ruta.slice(0, -1), recargar: ruta.length > 1 ? ruta[ruta.length - 2].id : "raiz" })}>🔗 Ligar esta carpeta</Button>
+                )}
+                {ligadaActual && (
+                  <span title={ligadaActual.concepto} style={{ fontSize: 12, padding: "2px 9px", borderRadius: 10, background: `${T.accent}22`, color: T.accent, fontWeight: 600 }}>
+                    Ligada: {ligadaActual.folio || "transacción"}
+                  </span>
+                )}
                 <Button variant="ghost" onClick={() => elegirArchivos(actual)}>⬆ Subir aquí</Button>
                 {urlActual && <a href={urlActual} target="_blank" rel="noreferrer" style={{ color: T.accent, fontSize: 13 }}>Abrir en Drive ↗</a>}
               </>}
@@ -553,6 +682,12 @@ function ArbolDrive({ unidad }) {
       )}
       <input ref={inputRef} type="file" multiple style={{ display: "none" }}
         onChange={(e) => subirA(destinoRef.current, e.target.files)} />
+      {ligarCarpeta && (
+        <LigarCarpetaModal unidad={unidad} carpeta={ligarCarpeta.carpeta} ruta={ligarCarpeta.ruta}
+          transacciones={transacciones} proveedores={proveedores}
+          alCerrar={() => setLigarCarpeta(null)}
+          alLigar={() => { const k = ligarCarpeta.recargar; setLigarCarpeta(null); cargar(k); if (k !== actual) cargar(actual); }} />
+      )}
       <div style={{ fontSize: 11.5, color: T.textFaint, marginTop: 6 }}>
         Clic en una carpeta para ver su contenido; la flecha solo abre o cierra la rama. El punto azul y las etiquetas azules marcan carpetas ligadas a una transacción.
       </div>
@@ -861,7 +996,7 @@ export function EscaneoDrivePanel({ unidad, transacciones = [], proveedores = []
           </div>
         )}
         <div style={{ display: vista === "ligar" && !arbolAbajo ? "none" : "block" }}>
-          <ArbolDrive unidad={unidad} />
+          <ArbolDrive unidad={unidad} transacciones={transacciones} proveedores={proveedores} />
         </div>
       </div>
     </div>

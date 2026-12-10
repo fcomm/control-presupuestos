@@ -260,8 +260,18 @@ async function sincronizar(sb: ReturnType<typeof createClient>, txId: string) {
     const a3 = await sb.from("adjuntos").select(sel).eq("entidad", "solicitud_concepto").eq("entidad_id", tx.solicitud_concepto_id).neq("estado", "por_borrar");
     lista.push(...(a3.data || []));
   }
-  const { data: hechos } = await sb.from("drive_prog_archivos").select("adjunto_id").eq("transaccion_id", tx.id);
-  const yaCopiados = new Set((hechos || []).map((h: { adjunto_id: string }) => h.adjunto_id));
+  /* Un archivo cuenta como "ya copiado" solo si su copia sigue existiendo DENTRO
+     de la carpeta actual. Si la borraron, la movieron, o la transacción se ligó
+     a otra carpeta después, el registro viejo se descarta y se vuelve a copiar. */
+  const { data: hechos } = await sb.from("drive_prog_archivos").select("id, adjunto_id, drive_file_id").eq("transaccion_id", tx.id);
+  const yaCopiados = new Set<string>();
+  for (const h of (hechos || []) as { id: string; adjunto_id: string; drive_file_id: string }[]) {
+    let vigente = false;
+    try { const m = await meta(unidad, h.drive_file_id); vigente = !m.trashed && (m.parents || []).includes(carpeta.id); }
+    catch { vigente = false; }
+    if (vigente) yaCopiados.add(h.adjunto_id);
+    else await sb.from("drive_prog_archivos").delete().eq("id", h.id);
+  }
   const copiados: string[] = [], pendientes: string[] = [], errores: string[] = [];
   for (const a of lista) {
     if (yaCopiados.has(a.id)) continue;

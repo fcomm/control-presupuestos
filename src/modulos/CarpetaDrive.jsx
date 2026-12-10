@@ -55,6 +55,7 @@ export function CarpetaDrivePanel({ transaccion }) {
   const [ligando, setLigando] = useState(false);
   const [liga, setLiga] = useState("");
   const [candidatas, setCandidatas] = useState(null);
+  const [copiarAlLigar, setCopiarAlLigar] = useState(true);
 
   const leer = async () => {
     const { data } = await supabase.from("drive_prog_carpetas").select("*").eq("transaccion_id", t.id).maybeSingle();
@@ -94,9 +95,21 @@ export function CarpetaDrivePanel({ transaccion }) {
     catch (e) { setCandidatas({ error: e.message }); }
   };
   const ligar = (valor) => correr("Ligando…", async () => {
-    const r = await invocarDrive({ accion: "ligar", transaccion_id: t.id, carpeta: valor });
+    const r = await invocarDrive({ accion: "ligar", transaccion_id: t.id, carpeta: valor, copiar: copiarAlLigar });
     setLigando(false); setLiga(""); return r;
   });
+  /* v3.63.0: quitar la liga (la carpeta y sus archivos se quedan en Drive). */
+  const desligar = () => {
+    if (!window.confirm("¿Quitar la liga de esta transacción con su carpeta de Drive?\n\nLa carpeta y sus archivos NO se borran de Drive; solo deja de estar ligada aquí.")) return;
+    correr("Quitando…", async () => {
+      const { error: e1 } = await supabase.from("drive_prog_carpetas").delete().eq("transaccion_id", t.id).select();
+      if (e1) throw e1;
+      await supabase.from("drive_prog_archivos").delete().eq("transaccion_id", t.id);
+      setLigando(false);
+      setAviso({ tono: "ok", texto: "Liga quitada. Puedes crear la carpeta otra vez o ligar otra." });
+      return null;
+    });
+  };
 
   const colorAviso = aviso?.tono === "red" ? T.red : aviso?.tono === "amber" ? T.amberDim : T.green || T.textDim;
   return (
@@ -114,15 +127,22 @@ export function CarpetaDrivePanel({ transaccion }) {
           onClick={() => correr(carpeta ? "Sincronizando…" : "Creando…", () => invocarDrive({ accion: "sincronizar", transaccion_id: t.id }))}>
           {trabajando || (carpeta ? "Sincronizar archivos" : "Crear carpeta")}
         </Button>
-        {!carpeta && (
-          <Button type="button" variant="ghost" disabled={!!trabajando} onClick={() => (ligando ? setLigando(false) : verCandidatas())}>
-            {ligando ? "Cancelar" : "Ligar carpeta existente"}
-          </Button>
+        <Button type="button" variant="ghost" disabled={!!trabajando} onClick={() => (ligando ? setLigando(false) : verCandidatas())}
+          title={carpeta ? "Ligar esta transacción a otra carpeta (pegando su liga o eligiéndola)" : "Ligar una carpeta que ya existe en Drive"}>
+          {ligando ? "Cancelar" : carpeta ? "Cambiar carpeta" : "Ligar carpeta existente"}
+        </Button>
+        {carpeta && !ligando && (
+          <Button type="button" variant="ghost" disabled={!!trabajando} onClick={desligar} title="Quitar la liga (no borra nada en Drive)">Desligar</Button>
         )}
       </div>
       {aviso && <div style={{ fontSize: 11.5, color: colorAviso, marginTop: 6, lineHeight: 1.5 }}>{aviso.texto}</div>}
-      {ligando && !carpeta && (
+      {ligando && (
         <div style={{ marginTop: 10, borderTop: `1px solid ${T.borderSoft}`, paddingTop: 10 }}>
+          {carpeta && (
+            <div style={{ fontSize: 11.5, color: T.textDim, marginBottom: 6 }}>
+              Ahora está ligada a <b>{carpeta.ruta || "una carpeta"}</b>. Elige otra o pega la liga de la carpeta correcta.
+            </div>
+          )}
           {!candidatas && <div style={{ fontSize: 11.5, color: T.textFaint }}>Buscando carpetas del proveedor en ese día y región…</div>}
           {candidatas?.error && <div style={{ fontSize: 11.5, color: T.red }}>{candidatas.error}</div>}
           {candidatas?.faltan?.length > 0 && (
@@ -138,15 +158,21 @@ export function CarpetaDrivePanel({ transaccion }) {
           {candidatas?.carpetas?.map((c) => (
             <div key={c.id} style={{ display: "flex", gap: 8, alignItems: "center", fontSize: 12, padding: "3px 0" }}>
               <span style={{ flex: 1 }}>📁 {c.nombre}</span>
-              {c.ligada_a
-                ? <span style={{ fontSize: 11, color: T.textFaint }}>ya ligada a otra transacción</span>
-                : <Button type="button" variant="ghost" disabled={!!trabajando} onClick={() => ligar(c.id)}>Ligar esta</Button>}
+              {c.ligada_a === t.id || c.id === carpeta?.carpeta_id
+                ? <span style={{ fontSize: 11, color: T.accent }}>actual</span>
+                : c.ligada_a
+                  ? <span style={{ fontSize: 11, color: T.textFaint }}>ya ligada a otra transacción</span>
+                  : <Button type="button" variant="ghost" disabled={!!trabajando} onClick={() => ligar(c.id)}>Ligar esta</Button>}
             </div>
           ))}
           <div style={{ display: "flex", gap: 8, marginTop: 8, alignItems: "center" }}>
             <TextInput value={liga} onChange={(e) => setLiga(e.target.value)} placeholder="…o pega aquí la liga de la carpeta de Drive" style={{ flex: 1 }} />
             <Button type="button" disabled={!liga.trim() || !!trabajando} onClick={() => ligar(liga.trim())}>Ligar</Button>
           </div>
+          <label style={{ display: "flex", gap: 6, alignItems: "center", fontSize: 11.5, color: T.textDim, marginTop: 8 }}>
+            <input type="checkbox" checked={copiarAlLigar} onChange={(e) => setCopiarAlLigar(e.target.checked)} />
+            Copiar a esa carpeta los archivos de la transacción (factura, XML, soportes…)
+          </label>
         </div>
       )}
     </div>

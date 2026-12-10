@@ -423,6 +423,8 @@ export function EscaneoDrivePanel({ unidad, transacciones = [], proveedores = []
   const [buscar, setBuscar] = useState("");
   const [mes, setMes] = useState("");
   const [vista, setVista] = useState("arbol");
+  /* v3.64.0: en "Escanear y ligar" el árbol queda en un recuadro debajo (misma instancia: no se vuelve a construir). */
+  const [arbolAbajo, setArbolAbajo] = useState(true);
   /* v3.62.0: carpetas que no se quieren volver a ver en el escaneo (se
      recuerdan en este navegador, por compañía). */
   const claveOcultas = `drive-escaneo-ocultas-${unidad}`;
@@ -587,7 +589,6 @@ export function EscaneoDrivePanel({ unidad, transacciones = [], proveedores = []
         <Button variant={vista === "arbol" ? "primary" : "ghost"} onClick={() => setVista("arbol")}>Árbol</Button>
         <Button variant={vista === "ligar" ? "primary" : "ghost"} onClick={() => setVista("ligar")}>Escanear y ligar</Button>
       </div>
-      {vista === "arbol" && <div style={{ marginTop: 12 }}><ArbolDrive unidad={unidad} /></div>}
       {vista === "ligar" && <>
       <div style={{ fontSize: 12, color: T.textDim, margin: "4px 0 12px", lineHeight: 1.5 }}>
         Recorre "Programaciones de Pago {unidad}" y propone a qué transacción corresponde cada carpeta que ya existe
@@ -701,6 +702,19 @@ export function EscaneoDrivePanel({ unidad, transacciones = [], proveedores = []
         </div>
       )}
       </>}
+      <div style={vista === "ligar"
+        ? { marginTop: 16, border: `1px solid ${T.border}`, borderRadius: 8, padding: "10px 12px", background: T.panelAlt || T.panel }
+        : { marginTop: 12 }}>
+        {vista === "ligar" && (
+          <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: arbolAbajo ? 8 : 0 }}>
+            <div style={{ fontSize: 13, fontWeight: 700, flex: 1 }}>Árbol de Drive</div>
+            <Button variant="ghost" onClick={() => setArbolAbajo((v) => !v)}>{arbolAbajo ? "Ocultar árbol" : "Mostrar árbol"}</Button>
+          </div>
+        )}
+        <div style={{ display: vista === "ligar" && !arbolAbajo ? "none" : "block" }}>
+          <ArbolDrive unidad={unidad} />
+        </div>
+      </div>
     </div>
   );
 }

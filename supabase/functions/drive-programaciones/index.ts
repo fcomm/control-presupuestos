@@ -328,8 +328,7 @@ async function ligar(sb: ReturnType<typeof createClient>, txId: string, carpetaT
     p = (mp.parents || [])[0];
   }
   if (!dentro) throw new Falla(`Esa carpeta no está dentro de "Programaciones de Pago ${unidad}".`);
-  const { data: otra } = await sb.from("drive_prog_carpetas").select("transaccion_id").eq("carpeta_id", id).neq("transaccion_id", tx.id).maybeSingle();
-  if (otra) throw new Falla("Esa carpeta ya está ligada a otra transacción.");
+  // v3.71.0: una carpeta puede guardar varias transacciones (ya no se rechaza si tiene otra).
   const { error } = await sb.from("drive_prog_carpetas").upsert({
     transaccion_id: tx.id, unidad, carpeta_id: id, carpeta_url: m.webViewLink || `https://drive.google.com/drive/folders/${id}`,
     ruta: nombres.join(" / "), origen,
@@ -491,7 +490,7 @@ async function listar(sb: ReturnType<typeof createClient>, unidad: string, carpe
     page = d.nextPageToken || "";
   } while (page);
   const carpetas = items.filter((x) => x.mimeType === FOLDER).map((x) => x.id);
-  const ligadas: Record<string, { transaccion_id: string; folio: string; concepto: string }> = {};
+  const ligadas: Record<string, { transaccion_id: string; folio: string; concepto: string }[]> = {};
   if (carpetas.length) {
     const { data } = await sb.from("drive_prog_carpetas").select("carpeta_id, transaccion_id").in("carpeta_id", carpetas);
     const txIds = (data || []).map((x: { transaccion_id: string }) => x.transaccion_id);
@@ -501,7 +500,7 @@ async function listar(sb: ReturnType<typeof createClient>, unidad: string, carpe
     const porId = new Map((txs || []).map((t: { id: string; folio_transaccion: string; concepto_detallado: string }) => [t.id, t]));
     for (const x of (data || []) as { carpeta_id: string; transaccion_id: string }[]) {
       const t = porId.get(x.transaccion_id) as { folio_transaccion?: string; concepto_detallado?: string } | undefined;
-      ligadas[x.carpeta_id] = { transaccion_id: x.transaccion_id, folio: t?.folio_transaccion || "", concepto: t?.concepto_detallado || "" };
+      (ligadas[x.carpeta_id] ||= []).push({ transaccion_id: x.transaccion_id, folio: t?.folio_transaccion || "", concepto: t?.concepto_detallado || "" });
     }
   }
   return {
@@ -509,7 +508,8 @@ async function listar(sb: ReturnType<typeof createClient>, unidad: string, carpe
     items: items.map((x) => ({
       id: x.id, nombre: x.name, carpeta: x.mimeType === FOLDER, mime: x.mimeType, url: x.webViewLink,
       icono: x.iconLink, tamano: x.size ? Number(x.size) : null, modificado: x.modifiedTime || null,
-      ligada: ligadas[x.id] || null,
+      ligada: (ligadas[x.id] || [])[0] || null,
+      ligadas: (ligadas[x.id] || []).sort((a, b) => String(a.folio).localeCompare(String(b.folio))),
     })),
   };
 }

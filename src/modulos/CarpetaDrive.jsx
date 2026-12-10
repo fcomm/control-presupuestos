@@ -160,9 +160,10 @@ export function CarpetaDrivePanel({ transaccion }) {
               <span style={{ flex: 1 }}>📁 {c.nombre}</span>
               {c.ligada_a === t.id || c.id === carpeta?.carpeta_id
                 ? <span style={{ fontSize: 11, color: T.accent }}>actual</span>
-                : c.ligada_a
-                  ? <span style={{ fontSize: 11, color: T.textFaint }}>ya ligada a otra transacción</span>
-                  : <Button type="button" variant="ghost" disabled={!!trabajando} onClick={() => ligar(c.id)}>Ligar esta</Button>}
+                : <>
+                    {c.ligada_a && <span style={{ fontSize: 11, color: T.textFaint }}>ya guarda otra transacción</span>}
+                    <Button type="button" variant="ghost" disabled={!!trabajando} onClick={() => ligar(c.id)}>{c.ligada_a ? "Agregar aquí" : "Ligar esta"}</Button>
+                  </>}
             </div>
           ))}
           <div style={{ display: "flex", gap: 8, marginTop: 8, alignItems: "center" }}>
@@ -462,6 +463,12 @@ const sumarDias = (iso, d) => { const x = new Date(iso + "T12:00:00"); x.setDate
 const pareceCompra = (n) => /^[A-Z]{0,3}\d{5,}\.pdf$/i.test(n) || /compra|aspel|orden|^PP[_ -]|\bSPP\b|solicitud/i.test(n);
 
 function CrearDesdeCarpetaModal({ unidad, carpeta, ruta, transacciones, proveedores, alCerrar, onCrear, alLigarExistente }) {
+  /* v3.71.0: en una carpeta con varias compras, marca las que ya tienen transacción (por folio SAE
+     en el nombre del PDF; "NO23026" = "N023026") y propone la primera libre. */
+  const normFolio = (x) => String(x || "").toUpperCase().replace(/\.PDF$/i, "").replace(/O/g, "0").replace(/[^A-Z0-9]/g, "");
+  const porFolio = new Map(transacciones.filter((t) => t.unidad_detectada === unidad && !t.cancelada_en && t.folio_compra_sae)
+    .map((t) => [normFolio(t.folio_compra_sae), t]));
+  const registradaPor = (nombre) => { const k = normFolio(nombre); return k.length >= 5 ? porFolio.get(k) || null : null; };
   const [archivos, setArchivos] = useState(null);
   const [elegido, setElegido] = useState("");
   const [leyendo, setLeyendo] = useState("");
@@ -478,7 +485,8 @@ function CrearDesdeCarpetaModal({ unidad, carpeta, ruta, transacciones, proveedo
         const pdfs = (r.items || []).filter((x) => !x.carpeta && (/pdf/i.test(x.mime || "") || /\.pdf$/i.test(x.nombre)));
         pdfs.sort((a, b) => Number(pareceCompra(b.nombre)) - Number(pareceCompra(a.nombre)));
         setArchivos(pdfs);
-        if (pdfs.length) setElegido(pdfs[0].id);
+        const libre = pdfs.find((a) => !registradaPor(a.nombre)) || pdfs[0];
+        if (libre) setElegido(libre.id);
       })
       .catch((e) => { setArchivos([]); setError(e.message || String(e)); });
     Promise.all([
@@ -633,7 +641,9 @@ function CrearDesdeCarpetaModal({ unidad, carpeta, ruta, transacciones, proveedo
                        background: elegido === a.id ? `${T.accent}1f` : "transparent", borderBottom: `1px solid ${T.borderSoft}` }}>
                 <input type="radio" name="pdf-aspel" checked={elegido === a.id} onChange={() => setElegido(a.id)} />
                 <span style={{ fontSize: 14, flex: 1 }}>{a.nombre}</span>
-                {pareceCompra(a.nombre) && <span style={{ fontSize: 11, color: T.green }}>parece documento de pago</span>}
+                {registradaPor(a.nombre)
+                  ? <span style={{ fontSize: 11, color: T.amberDim }}>ya registrada: {registradaPor(a.nombre).folio_transaccion || "(borrador)"}</span>
+                  : pareceCompra(a.nombre) && <span style={{ fontSize: 11, color: T.green }}>parece documento de pago</span>}
                 <span style={{ fontSize: 12, color: T.textFaint }}>{fmtTam(a.tamano)}</span>
               </label>
             ))}
@@ -719,7 +729,8 @@ function LigarCarpetaModal({ unidad, carpeta, ruta, transacciones, proveedores, 
   const grupoDe = new Map(zonas.map((z) => [normTxt(z.nombre), normTxt(z.grupo)]));
   const provPorId = new Map(proveedores.map((p) => [p.id, p]));
   const yaDe = new Map((ligadas || []).map((l) => [l.transaccion_id, l]));
-  const ligadaA = (ligadas || []).find((l) => l.carpeta_id === carpeta.id);
+  const yaAqui = (ligadas || []).filter((l) => l.carpeta_id === carpeta.id);
+  const folioDe = new Map(transacciones.map((t) => [t.id, t.folio_transaccion || "(borrador)"]));
 
   const [fProv, setFProv] = useState(true);
   const [fDia, setFDia] = useState(true);
@@ -746,6 +757,7 @@ function LigarCarpetaModal({ unidad, carpeta, ruta, transacciones, proveedores, 
     .filter((x) => palabras.every((w) => x.hay.includes(w) || x.hay.replace(/ /g, "").includes(w)))
     .filter((x) => !usaProv || x.mismoProv)
     .filter((x) => !usaDia || x.mismoDia)
+    .filter((x) => !(x.ya && x.ya.carpeta_id === carpeta.id))
     .filter((x) => !fSinCarpeta || !x.ya)
     .sort((a, b) => b.score - a.score || String(b.t.dia || "").localeCompare(String(a.t.dia || "")));
   const probables = filtradas.filter((x) => x.mismoProv && x.mismoDia);
@@ -809,9 +821,9 @@ function LigarCarpetaModal({ unidad, carpeta, ruta, transacciones, proveedores, 
         <div style={{ padding: "14px 18px", borderBottom: `1px solid ${T.border}` }}>
           <div style={{ fontSize: 16, fontWeight: 700 }}>🔗 Ligar carpeta a una transacción</div>
           <div style={{ fontSize: 12.5, color: T.textDim, marginTop: 4 }}>{nombres.join(" › ")}</div>
-          {ligadaA && (
-            <div style={{ fontSize: 12.5, color: T.amberDim, marginTop: 6 }}>
-              Esta carpeta ya está ligada a otra transacción. Primero quítale la liga desde esa transacción.
+          {yaAqui.length > 0 && (
+            <div style={{ fontSize: 12.5, color: T.textDim, marginTop: 6 }}>
+              Esta carpeta ya guarda {yaAqui.length === 1 ? "la transacción" : `${yaAqui.length} transacciones`}: <b>{yaAqui.map((l) => folioDe.get(l.transaccion_id) || "—").join(", ")}</b>. La que elijas se agrega a ellas.
             </div>
           )}
           <TextInput value={texto} onChange={(e) => setTexto(e.target.value)} autoFocus
@@ -849,7 +861,7 @@ function LigarCarpetaModal({ unidad, carpeta, ruta, transacciones, proveedores, 
           {error && <div style={{ fontSize: 12.5, color: T.red, width: "100%" }}>{error}</div>}
           {cambia && <div style={{ fontSize: 12, color: T.amberDim, width: "100%" }}>{elegidaTx?.folio_transaccion} ya estaba ligada a otra carpeta: la liga se moverá a esta (la otra carpeta no se borra).</div>}
           <Button variant="ghost" onClick={alCerrar} disabled={trabajando}>Cancelar</Button>
-          <Button onClick={ligar} disabled={!elegida || trabajando || !!ligadaA}>{trabajando ? "Ligando…" : "Ligar"}</Button>
+          <Button onClick={ligar} disabled={!elegida || trabajando}>{trabajando ? "Ligando…" : "Ligar"}</Button>
         </div>
       </div>
     </div>
@@ -962,11 +974,18 @@ function ArbolDrive({ unidad, transacciones = [], proveedores = [], onCrearTrans
     if (/^(QRO|zona|regi[oó]n|norte|sur|centro|golfo|sureste)/i.test(n)) return "📍";
     return "📁";
   };
-  const etiqueta = (it) => it.ligada && (
-    <span title={it.ligada.concepto} style={{ fontSize: 11, padding: "1px 8px", borderRadius: 10, background: `${T.accent}22`, color: T.accent, fontWeight: 600, whiteSpace: "nowrap" }}>
-      {it.ligada.folio || "ligada"}
-    </span>
-  );
+  /* v3.71.0: una carpeta puede guardar varias transacciones. */
+  const ligadasDe = (it) => it?.ligadas || (it?.ligada ? [it.ligada] : []);
+  const etiqueta = (it) => {
+    const ls = ligadasDe(it);
+    if (!ls.length) return null;
+    return (
+      <span title={ls.map((l) => `${l.folio || "(borrador)"} · ${l.concepto || ""}`).join("\n")}
+        style={{ fontSize: 11, padding: "1px 8px", borderRadius: 10, background: `${T.accent}22`, color: T.accent, fontWeight: 600, whiteSpace: "nowrap" }}>
+        {ls.length === 1 ? (ls[0].folio || "ligada") : `${ls.length} transacciones`}
+      </span>
+    );
+  };
   const avisoSubida = (id, sangria = 0) => subiendo[id] && (
     <div style={{ fontSize: 12, padding: `3px 0 3px ${sangria}px`, color: String(subiendo[id]).startsWith("⚠") ? T.amberDim : T.textDim }}>
       {subiendo[id]}
@@ -1042,17 +1061,18 @@ function ArbolDrive({ unidad, transacciones = [], proveedores = [], onCrearTrans
             <span>{it.carpeta ? "Carpeta" : fmtTam(it.tamano)}</span>
             {it.modificado && <span>· {fmtMod(it.modificado)}</span>}
             {etiqueta(it)}
-            {it.ligada?.concepto && <span style={{ color: T.textDim, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", maxWidth: 320 }}>{it.ligada.concepto}</span>}
+            {ligadasDe(it).length === 1 && it.ligada?.concepto && <span style={{ color: T.textDim, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", maxWidth: 320 }}>{it.ligada.concepto}</span>}
+            {ligadasDe(it).length > 1 && <span style={{ color: T.textDim, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", maxWidth: 360 }}>{ligadasDe(it).map((l) => l.folio || "(borrador)").join(", ")}</span>}
           </div>
           {avisoSubida(it.id)}
         </div>
-        {it.carpeta && !it.ligada && onCrearTransaccion && (
+        {it.carpeta && onCrearTransaccion && (
           <Button variant="ghost" title="Crear una transacción con los datos de la compra de Aspel o la Solicitud de pago que está en esta carpeta"
-            onClick={(e) => { e.stopPropagation(); setCrearDesde({ carpeta: { id: it.id, nombre: it.nombre }, ruta, recargar: actual }); }}>➕ Crear</Button>
+            onClick={(e) => { e.stopPropagation(); setCrearDesde({ carpeta: { id: it.id, nombre: it.nombre }, ruta, recargar: actual }); }}>{it.ligada ? "➕ Crear otra" : "➕ Crear"}</Button>
         )}
-        {it.carpeta && !it.ligada && (
-          <Button variant="ghost" title="Ligar esta carpeta a una transacción"
-            onClick={(e) => { e.stopPropagation(); setLigarCarpeta({ carpeta: { id: it.id, nombre: it.nombre }, ruta, recargar: actual }); }}>🔗 Ligar</Button>
+        {it.carpeta && (
+          <Button variant="ghost" title={it.ligada ? "Ligar otra transacción a esta carpeta" : "Ligar esta carpeta a una transacción"}
+            onClick={(e) => { e.stopPropagation(); setLigarCarpeta({ carpeta: { id: it.id, nombre: it.nombre }, ruta, recargar: actual }); }}>{it.ligada ? "🔗 Ligar otra" : "🔗 Ligar"}</Button>
         )}
         {it.carpeta && (
           <Button variant="ghost" title="Subir archivos a esta carpeta" onClick={(e) => { e.stopPropagation(); elegirArchivos(it.id); }}>⬆ Subir</Button>
@@ -1066,7 +1086,8 @@ function ArbolDrive({ unidad, transacciones = [], proveedores = [], onCrearTrans
   };
 
   const padreActual = ruta.length > 1 ? ruta[ruta.length - 2].id : "raiz";
-  const ligadaActual = ruta.length ? (nodos[padreActual]?.items || []).find((x) => x.id === actual)?.ligada : null;
+  const itActual = ruta.length ? (nodos[padreActual]?.items || []).find((x) => x.id === actual) : null;
+  const ligadasActual = itActual ? (itActual.ligadas || (itActual.ligada ? [itActual.ligada] : [])) : [];
   const r = nodos.raiz;
   const carpetasRaiz = (r?.items || []).filter((x) => x.carpeta);
   const items = contenido?.items || [];
@@ -1120,18 +1141,19 @@ function ArbolDrive({ unidad, transacciones = [], proveedores = [], onCrearTrans
                 </>}
               </div>
               {!busq && <>
-                {ruta.length > 0 && !ligadaActual && onCrearTransaccion && (
-                  <Button variant="ghost" title="Crear una transacción con los datos de la compra de Aspel o la Solicitud de pago de esta carpeta"
-                    onClick={() => setCrearDesde({ carpeta: ruta[ruta.length - 1], ruta: ruta.slice(0, -1), recargar: ruta.length > 1 ? ruta[ruta.length - 2].id : "raiz" })}>➕ Crear transacción</Button>
-                )}
-                {ruta.length > 0 && !ligadaActual && (
-                  <Button variant="ghost" title="Ligar la carpeta abierta a una transacción"
-                    onClick={() => setLigarCarpeta({ carpeta: ruta[ruta.length - 1], ruta: ruta.slice(0, -1), recargar: ruta.length > 1 ? ruta[ruta.length - 2].id : "raiz" })}>🔗 Ligar esta carpeta</Button>
-                )}
-                {ligadaActual && (
-                  <span title={ligadaActual.concepto} style={{ fontSize: 12, padding: "2px 9px", borderRadius: 10, background: `${T.accent}22`, color: T.accent, fontWeight: 600 }}>
-                    Ligada: {ligadaActual.folio || "transacción"}
+                {ligadasActual.length > 0 && (
+                  <span title={ligadasActual.map((l) => `${l.folio || "(borrador)"} · ${l.concepto || ""}`).join("\n")}
+                    style={{ fontSize: 12, padding: "2px 9px", borderRadius: 10, background: `${T.accent}22`, color: T.accent, fontWeight: 600 }}>
+                    {ligadasActual.length === 1 ? `Ligada: ${ligadasActual[0].folio || "transacción"}` : `${ligadasActual.length} transacciones: ${ligadasActual.map((l) => l.folio || "(borrador)").join(", ")}`}
                   </span>
+                )}
+                {ruta.length > 0 && onCrearTransaccion && (
+                  <Button variant="ghost" title="Crear una transacción con los datos de la compra de Aspel o la Solicitud de pago de esta carpeta"
+                    onClick={() => setCrearDesde({ carpeta: ruta[ruta.length - 1], ruta: ruta.slice(0, -1), recargar: ruta.length > 1 ? ruta[ruta.length - 2].id : "raiz" })}>{ligadasActual.length ? "➕ Crear otra" : "➕ Crear transacción"}</Button>
+                )}
+                {ruta.length > 0 && (
+                  <Button variant="ghost" title="Ligar la carpeta abierta a una transacción"
+                    onClick={() => setLigarCarpeta({ carpeta: ruta[ruta.length - 1], ruta: ruta.slice(0, -1), recargar: ruta.length > 1 ? ruta[ruta.length - 2].id : "raiz" })}>{ligadasActual.length ? "🔗 Ligar otra" : "🔗 Ligar esta carpeta"}</Button>
                 )}
                 <Button variant="ghost" onClick={() => elegirArchivos(actual)}>⬆ Subir aquí</Button>
                 {urlActual && <a href={urlActual} target="_blank" rel="noreferrer" style={{ color: T.accent, fontSize: 13 }}>Abrir en Drive ↗</a>}

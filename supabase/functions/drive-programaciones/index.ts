@@ -38,9 +38,13 @@ const esc = (s: string) => s.replace(/\\/g, "\\\\").replace(/'/g, "\\'");
 class Falla extends Error {}
 
 // ---------- Google ----------
-const tokens = new Map<string, string>();
+// v3.70.0: el token de acceso se guarda con su vencimiento (antes se quedaba en memoria
+// mientras la función siguiera viva, aunque se hubiera cambiado el secreto).
+const tokens = new Map<string, { tk: string; vence: number; refresh: string }>();
 async function tokenDe(unidad: string) {
-  if (tokens.has(unidad)) return tokens.get(unidad)!;
+  const refreshAct = (Deno.env.get(`GOOGLE_REFRESH_TOKEN_${unidad}`) || Deno.env.get("GOOGLE_REFRESH_TOKEN") || "").trim();
+  const c = tokens.get(unidad);
+  if (c && c.vence > Date.now() + 60_000 && c.refresh === refreshAct) return c.tk;
   const limpio = (v?: string) => (v || "").trim().replace(/^["']+|["']+$/g, "");
   const id = limpio(Deno.env.get("GOOGLE_CLIENT_ID"));
   const secret = limpio(Deno.env.get("GOOGLE_CLIENT_SECRET"));
@@ -57,7 +61,7 @@ async function tokenDe(unidad: string) {
   if (!r.ok || !d.access_token) {
     throw new Falla(`Google rechazó la conexión de ${unidad} (${d.error || r.status}${d.error_description ? ": " + d.error_description : ""}). Revisa los secretos o vuelve a autorizar la cuenta.`);
   }
-  tokens.set(unidad, d.access_token);
+  tokens.set(unidad, { tk: d.access_token, vence: Date.now() + (Number(d.expires_in) || 3000) * 1000, refresh: refreshAct });
   return d.access_token as string;
 }
 
@@ -387,17 +391,23 @@ async function meses(sb: ReturnType<typeof createClient>, unidad: string) {
     meses: out.sort((a, b) => a.anio - b.anio || a.nombre.localeCompare(b.nombre)) };
 }
 /* Un mes: día / región / proveedor, con las subcarpetas de cada proveedor y cuántos archivos sueltos tiene. */
+type Nodo = { id: string; name: string; webViewLink?: string };
+const esProvCarpeta = (n: string) => /^\s*(REVISANDO\s*\(\s*)?\d{1,6}/i.test(n);
 async function escanearMes(sb: ReturnType<typeof createClient>, unidad: string, mesId: string) {
   await raizDe(sb, unidad);
   const dias = (await hijas(unidad, mesId)).filter((d) => /\d{6}/.test(d.name));
-  const esProv = (n: string) => /^\s*(REVISANDO\s*\(\s*)?\d{1,6}/i.test(n);
-  type Nodo = { id: string; name: string; webViewLink?: string };
+  return await escanearDias(sb, unidad, dias);
+}
+async function escanearDias(sb: ReturnType<typeof createClient>, unidad: string, dias: Nodo[]) {
+  const esProv = esProvCarpeta;
   const bajoDia = (await enPool(dias, 6, async (d) => (await hijas(unidad, d.id)).map((c) => ({ dia: d, c })))).flat();
   // Proveedor directo bajo el día = formato anterior sin región.
   const provsDirectos = bajoDia.filter((x) => esProv(x.c.name)).map((x) => ({ dia: x.dia, region: { id: "", name: "" } as Nodo, prov: x.c }));
   const regiones = bajoDia.filter((x) => !esProv(x.c.name)).map((x) => ({ dia: x.dia, region: x.c }));
   const provsEnRegion = (await enPool(regiones, 6, async (x) => (await hijas(unidad, x.region.id)).map((p) => ({ ...x, prov: p })))).flat();
-  const provs = [...provsDirectos, ...provsEnRegion];
+  return await armarEntradas(sb, unidad, [...provsDirectos, ...provsEnRegion]);
+}
+async function armarEntradas(sb: ReturnType<typeof createClient>, unidad: string, provs: { dia: Nodo; region: Nodo; prov: Nodo }[]) {
   const entradas = await enPool(provs, 6, async (x) => {
     const todo = await hijas(unidad, x.prov.id, false);
     return {
@@ -409,6 +419,33 @@ async function escanearMes(sb: ReturnType<typeof createClient>, unidad: string, 
   });
   const { data: ligadas } = await sb.from("drive_prog_carpetas").select("carpeta_id, transaccion_id").eq("unidad", unidad);
   return { ok: true, entradas, ligadas: ligadas || [] };
+}
+
+/* v3.70.0: escanea solo la carpeta enfocada en el explorador (un día, una región, un proveedor
+   o una carpeta de concepto, que cuenta como la de su proveedor). Arriba del día (año, mes o
+   raíz) contesta nivel "arriba" y la app recorre los meses que correspondan. */
+async function escanearCarpeta(sb: ReturnType<typeof createClient>, unidad: string, carpetaId: string) {
+  const raiz = await raizDe(sb, unidad);
+  if (!carpetaId || carpetaId === raiz) return { ok: true, nivel: "arriba", cadena: [] };
+  const cadena: Nodo[] = [];
+  let p: string | undefined = carpetaId;
+  for (let i = 0; i < 10 && p && p !== raiz; i++) {
+    const m = await meta(unidad, p);
+    cadena.unshift({ id: m.id, name: m.name, webViewLink: m.webViewLink });
+    p = (m.parents || [])[0];
+  }
+  if (p !== raiz) throw new Falla("Esa carpeta no está dentro de la raíz de Programaciones de Pago.");
+  const iDia = cadena.findIndex((c) => /(^|\D)\d{6}(\D|$)/.test(c.name) && !/^\s*(REVISANDO\s*\(\s*)?\d{1,5}\s*[-\s]/i.test(c.name));
+  if (iDia < 0) return { ok: true, nivel: "arriba", cadena: cadena.map((c) => ({ id: c.id, nombre: c.name })) };
+  const dia = cadena[iDia];
+  const resto = cadena.slice(iDia + 1);
+  const sinRegion = { id: "", name: "" } as Nodo;
+  let res;
+  if (!resto.length) res = await escanearDias(sb, unidad, [dia]);
+  else if (esProvCarpeta(resto[0].name)) res = await armarEntradas(sb, unidad, [{ dia, region: sinRegion, prov: resto[0] }]);
+  else if (resto[1]) res = await armarEntradas(sb, unidad, [{ dia, region: resto[0], prov: resto[1] }]);
+  else res = await armarEntradas(sb, unidad, (await hijas(unidad, resto[0].id)).map((pr) => ({ dia, region: resto[0], prov: pr })));
+  return { ...res, nivel: "dia", cadena: cadena.map((c) => ({ id: c.id, nombre: c.name })) };
 }
 
 /* ---------- Árbol: lista el contenido de una carpeta dentro de la raíz ---------- */
@@ -528,11 +565,24 @@ async function descargar(sb: ReturnType<typeof createClient>, unidad: string, ar
   if (!padre) throw new Falla("No pude ubicar la carpeta del archivo.");
   await verificarDentro(unidad, raiz, padre);
   if (Number(m.size || 0) > 10 * 1048576) throw new Falla("El archivo pesa más de 10 MB.");
-  const tk = await tokenDe(unidad);
-  const r = await fetch(`${DRIVE}/files/${encodeURIComponent(archivoId)}?alt=media&supportsAllDrives=true`, { headers: { Authorization: `Bearer ${tk}` } });
+  let tk = await tokenDe(unidad);
+  let r = await fetch(`${DRIVE}/files/${encodeURIComponent(archivoId)}?alt=media&supportsAllDrives=true`, { headers: { Authorization: `Bearer ${tk}` } });
+  if (r.status === 403 || r.status === 404) {
+    // Reintento con un token nuevo, por si el secreto se cambió hace poco.
+    tokens.delete(unidad);
+    tk = await tokenDe(unidad);
+    r = await fetch(`${DRIVE}/files/${encodeURIComponent(archivoId)}?alt=media&supportsAllDrives=true`, { headers: { Authorization: `Bearer ${tk}` } });
+  }
   if (!r.ok) {
     if (r.status === 403 || r.status === 404) {
-      throw new Falla(`La conexión de Google de ${unidad} todavía no tiene permiso para abrir archivos que subieron otras personas. Mientras se vuelve a autorizar la cuenta (con el permiso de lectura de Drive), baja el PDF y arrástralo aquí desde tu computadora.`);
+      // ¿La autorización trae el permiso de lectura de Drive?
+      let scopes = "";
+      try { const ti = await (await fetch(`https://oauth2.googleapis.com/tokeninfo?access_token=${encodeURIComponent(tk)}`)).json(); scopes = String(ti.scope || ""); } catch { /* sin dato */ }
+      const tieneLectura = /auth\/drive\.readonly|auth\/drive(\s|$)/.test(scopes);
+      if (!tieneLectura) {
+        throw new Falla(`La autorización de Google de ${unidad} no incluye el permiso para leer archivos de Drive. Corre otra vez "python autorizar_cuenta_google.py ${unidad}", acepta "Ver y descargar todos tus archivos de Google Drive" y reemplaza el secreto GOOGLE_REFRESH_TOKEN_${unidad} en Supabase. Mientras tanto, baja el PDF y arrástralo aquí.`);
+      }
+      throw new Falla(`La cuenta de Google de ${unidad} ya tiene permiso de lectura, pero no puede abrir este archivo: probablemente no está compartido con ella. Compártelo (o su carpeta) con esa cuenta, o baja el PDF y arrástralo aquí.`);
     }
     throw new Falla(`Drive no entregó el archivo (${r.status}).`);
   }
@@ -659,6 +709,7 @@ Deno.serve(async (req) => {
       case "carpeta_dia": return json(await carpetaDia(sb, body.unidad || "", body.fecha || ""));
       case "enviar_correo": await verificarPuedeEnviar(sb, u.user.email || ""); return json(await enviarCorreo(sb, body));
       case "escanear_mes": return json(await escanearMes(sb, body.unidad || "", body.mes_id || ""));
+      case "escanear_carpeta": return json(await escanearCarpeta(sb, body.unidad || "", body.carpeta || ""));
       case "candidatas": return json(await candidatas(sb, body.transaccion_id!));
       case "sincronizar_varias": {
         // Para el Reporte con Folio: una por una; las que no se pueden se reportan sin detener las demás.

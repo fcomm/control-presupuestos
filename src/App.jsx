@@ -402,8 +402,9 @@ const uid = () => {
 // MINOR = feature nueva, PATCH = fix/ajuste menor. Se muestra en el header de
 // la app y debe ir en el nombre del archivo que se comparte (App-v1.5.0.jsx).
 // ----------------------------------------------------------------------
-const APP_VERSION = "3.69.0";
+const APP_VERSION = "3.70.0";
 const CHANGELOG = [
+  { v: "3.70.0", desc: "Escanear y ligar: escanea solo la carpeta abierta en el explorador (año, mes, día, región o proveedor; en la raíz, todo). El botón dice qué se va a escanear." },
   { v: "3.69.0", desc: "Ligar carpeta: filtros por proveedor (SAE o nombre de la carpeta), día de la ruta y sin carpeta; sección Más probables con preselección; buscador por palabras que también encuentra importes; motivos de coincidencia en cada renglón." },
   { v: "3.68.0", desc: "Crear transacción desde carpeta: también lee la Solicitud de Pago a Proveedores (CTXRGI_COM_005): proveedor por SAE, RFC, CLABE o nombre; zona, proyecto y solicitante del documento; desglose e importe de la tabla de partidas." },
   { v: "3.67.1", desc: "Crear transacción desde carpeta: los posibles duplicados se acotan a ±20 días de las fechas del documento y se descartan los que traen otro folio SAE; el concepto ya no se toma de la carpeta del proveedor (el mes 12-DIC se confundía con un proveedor)." },

@@ -856,7 +856,7 @@ function LigarCarpetaModal({ unidad, carpeta, ruta, transacciones, proveedores, 
   );
 }
 
-function ArbolDrive({ unidad, transacciones = [], proveedores = [], onCrearTransaccion }) {
+function ArbolDrive({ unidad, transacciones = [], proveedores = [], onCrearTransaccion, onCambioCarpeta }) {
   /* v3.65.0 — Explorador de dos paneles: a la izquierda las carpetas (árbol), a la derecha
      el contenido de la carpeta elegida, con ruta, buscador y zona para soltar archivos. */
   const [nodos, setNodos] = useState({});          // carpeta_id ("raiz" para la raíz) -> { cargando, items, error }
@@ -868,6 +868,7 @@ function ArbolDrive({ unidad, transacciones = [], proveedores = [], onCrearTrans
   const [ligarCarpeta, setLigarCarpeta] = useState(null); // { carpeta, ruta, recargar }
   const [crearDesde, setCrearDesde] = useState(null);     // { carpeta, ruta, recargar }
   const actual = ruta.length ? ruta[ruta.length - 1].id : "raiz";
+  useEffect(() => { onCambioCarpeta?.(ruta); }, [ruta]);
 
   const cargar = async (id) => {
     const k = id || "raiz";
@@ -1221,6 +1222,9 @@ export function EscaneoDrivePanel({ unidad, transacciones = [], proveedores = []
   const [vista, setVista] = useState("arbol");
   /* v3.64.0: en "Escanear y ligar" el árbol queda en un recuadro debajo (misma instancia: no se vuelve a construir). */
   const [arbolAbajo, setArbolAbajo] = useState(true);
+  /* v3.70.0: el escaneo se limita a la carpeta abierta en el panel derecho del explorador. */
+  const [foco, setFoco] = useState([]);           // ruta desde la raíz: [{ id, nombre }]
+  const [alcance, setAlcance] = useState("");      // qué se escaneó la última vez
   /* v3.62.0: carpetas que no se quieren volver a ver en el escaneo (se
      recuerdan en este navegador, por compañía). */
   const claveOcultas = `drive-escaneo-ocultas-${unidad}`;
@@ -1236,18 +1240,37 @@ export function EscaneoDrivePanel({ unidad, transacciones = [], proveedores = []
   const escanear = async () => {
     setError(""); setFilas(null); setLigando(null);
     try {
-      setAvance("Leyendo los meses…");
-      const { meses, raiz, en_raiz } = await invocarDrive({ accion: "meses", unidad });
-      if (!meses.length) {
-        throw new Error(`En "${raiz || "la raíz"}" no encontré carpetas de mes con el formato MM-MES (p. ej. 12-DIC)` +
-          (en_raiz?.length ? `. Lo que hay ahí: ${en_raiz.join(", ")}.` : ": la carpeta se ve vacía para la cuenta conectada (¿está compartida con ella?)."));
-      }
       const entradas = []; let ligadas = [];
-      for (const [i, m] of meses.entries()) {
-        setAvance(`Escaneando ${m.nombre}${m.anio !== 2026 ? " " + m.anio : ""} (${i + 1} de ${meses.length})…`);
-        const r = await invocarDrive({ accion: "escanear_mes", unidad, mes_id: m.id });
-        entradas.push(...r.entradas); ligadas = r.ligadas;
+      const fAct = foco;
+      const nomFoco = fAct.length ? fAct[fAct.length - 1].nombre : "";
+      let porMeses = !fAct.length;
+      if (fAct.length) {
+        setAvance(`Escaneando ${nomFoco}…`);
+        const r = await invocarDrive({ accion: "escanear_carpeta", unidad, carpeta: fAct[fAct.length - 1].id });
+        if (r.nivel === "dia") { entradas.push(...r.entradas); ligadas = r.ligadas; }
+        else porMeses = true;
       }
+      if (porMeses) {
+        setAvance("Leyendo los meses…");
+        const { meses, raiz, en_raiz } = await invocarDrive({ accion: "meses", unidad });
+        if (!meses.length) {
+          throw new Error(`En "${raiz || "la raíz"}" no encontré carpetas de mes con el formato MM-MES (p. ej. 12-DIC)` +
+            (en_raiz?.length ? `. Lo que hay ahí: ${en_raiz.join(", ")}.` : ": la carpeta se ve vacía para la cuenta conectada (¿está compartida con ella?)."));
+        }
+        let sel = meses;
+        if (fAct.length) {
+          const ids = new Set(fAct.map((x) => x.id));
+          sel = meses.filter((m) => ids.has(m.id));
+          if (!sel.length && /^\d{4}$/.test(nomFoco.trim())) sel = meses.filter((m) => m.anio === Number(nomFoco.trim()));
+          if (!sel.length) throw new Error(`"${nomFoco}" no es una carpeta de año, mes, día, región o proveedor: abre una de esas en el explorador (o la raíz para escanear todo).`);
+        }
+        for (const [i, m] of sel.entries()) {
+          setAvance(`Escaneando ${m.nombre}${m.anio !== 2026 ? " " + m.anio : ""} (${i + 1} de ${sel.length})…`);
+          const r = await invocarDrive({ accion: "escanear_mes", unidad, mes_id: m.id });
+          entradas.push(...r.entradas); ligadas = r.ligadas;
+        }
+      }
+      setAlcance(fAct.length ? fAct.map((x) => x.nombre).join(" › ") : `todo "Programaciones de Pago ${unidad}"`);
       const res = cruzar({ entradas, ligadas, transacciones: transacciones.filter((t) => t.unidad_detectada === unidad), proveedores: proveedores.filter((p) => p.unidad === unidad), gruposZona });
       setFilas(res);
       // Propuestas iniciales sin repetir transacción: si dos carpetas proponen la
@@ -1387,11 +1410,15 @@ export function EscaneoDrivePanel({ unidad, transacciones = [], proveedores = []
       </div>
       {vista === "ligar" && <>
       <div style={{ fontSize: 12, color: T.textDim, margin: "4px 0 12px", lineHeight: 1.5 }}>
-        Recorre "Programaciones de Pago {unidad}" y propone a qué transacción corresponde cada carpeta que ya existe
-        (por día, región, proveedor y concepto). Revisa y liga las que estén bien; nada se liga solo.
+        Recorre la carpeta abierta en el explorador de abajo (un año, mes, día, región o proveedor; en la raíz, todo) y propone a
+        qué transacción corresponde cada carpeta que ya existe (por día, región, proveedor y concepto). Revisa y liga las que estén bien; nada se liga solo.
+        <div style={{ marginTop: 6, fontSize: 12.5, color: T.text }}>
+          Se escaneará: <b>{foco.length ? foco.map((x) => x.nombre).join(" › ") : `todo "Programaciones de Pago ${unidad}"`}</b>
+          {filas && alcance && <span style={{ color: T.textFaint }}> · último escaneo: {alcance}</span>}
+        </div>
       </div>
       <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap", marginBottom: 10 }}>
-        <Button onClick={escanear} disabled={ocupado}>{avance ? "Escaneando…" : filas ? "Volver a escanear" : "Escanear Drive"}</Button>
+        <Button onClick={escanear} disabled={ocupado}>{avance ? "Escaneando…" : foco.length ? `Escanear «${foco[foco.length - 1].nombre}»` : "Escanear todo"}</Button>
         {avance && <span style={{ fontSize: 12, color: T.textDim }}>{avance}</span>}
         {filas && (
           <>
@@ -1508,7 +1535,7 @@ export function EscaneoDrivePanel({ unidad, transacciones = [], proveedores = []
           </div>
         )}
         <div style={{ display: vista === "ligar" && !arbolAbajo ? "none" : "block" }}>
-          <ArbolDrive unidad={unidad} transacciones={transacciones} proveedores={proveedores} onCrearTransaccion={onCrearTransaccion} />
+          <ArbolDrive unidad={unidad} transacciones={transacciones} proveedores={proveedores} onCrearTransaccion={onCrearTransaccion} onCambioCarpeta={setFoco} />
         </div>
       </div>
     </div>

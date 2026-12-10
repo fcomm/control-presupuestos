@@ -46,7 +46,7 @@ function exigirLibrerias() {
 esperarLibrerias().catch(() => {});
 import { useCollection } from "./useCollection";
 import { supabase } from "./supabaseClient";
-import { CarpetaDrivePanel, sincronizarCarpetas, companiasConDrive, EscaneoDrivePanel } from "./modulos/CarpetaDrive";
+import { CarpetaDrivePanel, sincronizarCarpetas, companiasConDrive, EscaneoDrivePanel, invocarDrive } from "./modulos/CarpetaDrive";
 import { CorreoProgramacionModal, CorreosConfigPanel, puedeEnviarCorreos } from "./modulos/CorreoProgramacion";
 import { esFallaDeCarga, recargarPorVersionNueva } from "./base/recarga";
 
@@ -402,8 +402,9 @@ const uid = () => {
 // MINOR = feature nueva, PATCH = fix/ajuste menor. Se muestra en el header de
 // la app y debe ir en el nombre del archivo que se comparte (App-v1.5.0.jsx).
 // ----------------------------------------------------------------------
-const APP_VERSION = "3.66.0";
+const APP_VERSION = "3.67.0";
 const CHANGELOG = [
+  { v: "3.67.0", desc: "Carpetas en Drive: Crear transacción desde una carpeta. Lee la compra de Aspel SAE (PDF) de la carpeta o arrastrada desde la computadora, abre Nueva transacción prellenada (proveedor por SAE, cuenta por CLABE, importe y desglose, folios SAE y factura, día y zona por la ruta, proyecto por centro de costo), avisa de posibles duplicados y liga la carpeta al guardar." },
   { v: "3.66.0", desc: "Carpetas en Drive: botón 🔗 Ligar para ligar una carpeta a una transacción desde el explorador, con sugerencias por día y proveedor." },
   { v: "3.65.0", desc: "Carpetas en Drive: explorador de dos paneles (carpetas a la izquierda, contenido a la derecha), ruta navegable, buscador en Drive, filas más grandes y zona para soltar archivos." },
   { v: "3.64.0", desc: "Carpetas en Drive: en Escanear y ligar el árbol queda visible en un recuadro debajo (sin reconstruirse), con botón para ocultarlo." },
@@ -14501,6 +14502,16 @@ function TransaccionesTab({ unidad, unidades, partidas, partidasApi, transaccion
       } else {
         const creada = await insertTransaccionBorrador(transaccionesApi, rest);
         transaccionId = creada.id;
+        const carpetaPend = carpetaPendienteRef.current;
+        carpetaPendienteRef.current = null;
+        if (carpetaPend?.id) {
+          try {
+            await invocarDrive({ accion: "ligar", transaccion_id: creada.id, carpeta: carpetaPend.id, copiar: false });
+            carpetaPend.alLigar?.();
+          } catch (eLiga) {
+            alert(`La transacción se creó, pero no se pudo ligar la carpeta "${carpetaPend.nombre}": ${eLiga.message || eLiga}\n\nLígala desde el detalle de la transacción o desde Carpetas en Drive.`);
+          }
+        }
         /* La SMI pasa a Agendado a pago al existir su transacción, y solo si
            seguía en Por programar a pago: si alguien la movió mientras tanto,
            no se le pisa. La transacción ya quedó: si esto falla, se avisa y
@@ -14523,7 +14534,17 @@ function TransaccionesTab({ unidad, unidades, partidas, partidasApi, transaccion
       setSaving(false);
     }
   };
-  const openNew = () => { setForm({ ...blank, partida_id: partidasUnidad[0]?.id || "" }); setEditId(null); setNotaPrivada(""); setModalOpen(true); };
+  const openNew = () => { carpetaPendienteRef.current = null; setForm({ ...blank, partida_id: partidasUnidad[0]?.id || "" }); setEditId(null); setNotaPrivada(""); setModalOpen(true); };
+  /* v3.67.0: Nueva transacción prellenada desde una carpeta de Drive (compra de
+     Aspel). Al guardarla, la carpeta se liga sola (sin copiar: los archivos ya están ahí). */
+  const carpetaPendienteRef = useRef(null);
+  const crearDesdeCarpeta = (seed, carpeta, alLigar) => {
+    carpetaPendienteRef.current = { ...carpeta, alLigar };
+    setForm({ ...blank, ...seed });
+    setEditId(null);
+    setNotaPrivada("");
+    setModalOpen(true);
+  };
   /* Consume el dato precargado que llega desde "Crear transacción" en la
      fila de una partida. Mismos resets que openNew, solo que el form parte
      de blank + lo que la partida ya traía (proyecto, zona, categoría,
@@ -14551,7 +14572,7 @@ function TransaccionesTab({ unidad, unidades, partidas, partidasApi, transaccion
     setNotaPrivada(notaActual(t.id)?.nota || "");
     setModalOpen(true);
   };
-  const closeModal = () => { setModalOpen(false); setEditId(null); setForm({ ...blank, partida_id: partidasUnidad[0]?.id || "" }); setNotaPrivada(""); };
+  const closeModal = () => { carpetaPendienteRef.current = null; setModalOpen(false); setEditId(null); setForm({ ...blank, partida_id: partidasUnidad[0]?.id || "" }); setNotaPrivada(""); };
   /* Mismo día del mes siguiente. Si ese día no existe (31 de octubre →
      noviembre), el último día del mes: saltar al 1 de diciembre movería el
      pago de mes, que es justo lo que no se quiere. */
@@ -15635,7 +15656,7 @@ function TransaccionesTab({ unidad, unidades, partidas, partidasApi, transaccion
             {seccionIo === "envios-sem" && <EnviosRevisionesPanel unidad={unidad} vista="semanal" />}
             {seccionIo === "envios-dia" && <EnviosRevisionesPanel unidad={unidad} vista="diario" gruposZona={gruposZona} />}
             {seccionIo === "drive" && (
-              <EscaneoDrivePanel unidad={unidad} transacciones={transUnidad} proveedores={proveedoresApi.rows} gruposZona={gruposZona} />
+              <EscaneoDrivePanel unidad={unidad} transacciones={transUnidad} proveedores={proveedoresApi.rows} gruposZona={gruposZona} onCrearTransaccion={crearDesdeCarpeta} />
             )}
             <SeccionIoLazy id="masiva" actual={seccionIo} visitadas={ioVisitadas}>
               <ImportarTransaccionesPanel partidas={partidas} proveedores={proveedoresApi.rows} cuentas={cuentasApi.rows} transaccionesApi={transaccionesApi} />

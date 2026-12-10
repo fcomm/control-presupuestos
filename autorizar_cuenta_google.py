@@ -35,6 +35,7 @@ CREDENCIALES = os.environ.get("GOOGLE_CREDENCIALES") or os.path.join(CARPETA_CON
 SCOPES = [
     "https://www.googleapis.com/auth/drive.file",
     "https://www.googleapis.com/auth/drive.metadata.readonly",
+    "https://www.googleapis.com/auth/drive.readonly",  # v3.67: leer PDFs de Aspel que suben otros (Crear transacción desde carpeta)
     "https://www.googleapis.com/auth/gmail.send",
 ]
 

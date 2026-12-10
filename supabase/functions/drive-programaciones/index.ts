@@ -515,6 +515,32 @@ async function buscar(sb: ReturnType<typeof createClient>, unidad: string, texto
   };
 }
 
+/* v3.67.0: baja un archivo (p. ej. la compra de Aspel en PDF) para leerlo en la app.
+   Con solo drive.file Google no deja abrir archivos que subieron otras personas:
+   hace falta volver a autorizar la cuenta con drive.readonly. */
+async function descargar(sb: ReturnType<typeof createClient>, unidad: string, archivoId: string) {
+  const raiz = await raizDe(sb, unidad);
+  if (!archivoId) throw new Falla("Falta el archivo.");
+  const m = await g(unidad, `${DRIVE}/files/${encodeURIComponent(archivoId)}?supportsAllDrives=true&fields=id,name,mimeType,parents,size,trashed`);
+  if (m.mimeType === FOLDER) throw new Falla("Eso es una carpeta, no un archivo.");
+  if (m.trashed) throw new Falla("El archivo está en la papelera.");
+  const padre = (m.parents || [])[0];
+  if (!padre) throw new Falla("No pude ubicar la carpeta del archivo.");
+  await verificarDentro(unidad, raiz, padre);
+  if (Number(m.size || 0) > 10 * 1048576) throw new Falla("El archivo pesa más de 10 MB.");
+  const tk = await tokenDe(unidad);
+  const r = await fetch(`${DRIVE}/files/${encodeURIComponent(archivoId)}?alt=media&supportsAllDrives=true`, { headers: { Authorization: `Bearer ${tk}` } });
+  if (!r.ok) {
+    if (r.status === 403 || r.status === 404) {
+      throw new Falla(`La conexión de Google de ${unidad} todavía no tiene permiso para abrir archivos que subieron otras personas. Mientras se vuelve a autorizar la cuenta (con el permiso de lectura de Drive), baja el PDF y arrástralo aquí desde tu computadora.`);
+    }
+    throw new Falla(`Drive no entregó el archivo (${r.status}).`);
+  }
+  const b = new Uint8Array(await r.arrayBuffer());
+  let x = ""; for (let i = 0; i < b.length; i += 0x8000) x += String.fromCharCode(...b.subarray(i, i + 0x8000));
+  return { ok: true, nombre: m.name, mime: m.mimeType, base64: btoa(x) };
+}
+
 /* ---------- Correo (Gmail) ---------- */
 /* La carpeta del día de pago (para la liga de "Soportes" del correo), sin crear nada. */
 async function carpetaDia(sb: ReturnType<typeof createClient>, unidad: string, fecha: string) {
@@ -628,6 +654,7 @@ Deno.serve(async (req) => {
       case "meses": return json(await meses(sb, body.unidad || ""));
       case "listar": return json(await listar(sb, body.unidad || "", body.carpeta || undefined));
       case "buscar": return json(await buscar(sb, body.unidad || "", body.texto || ""));
+      case "descargar": return json(await descargar(sb, body.unidad || "", body.archivo || ""));
       case "subir": return json(await subir(sb, body.unidad || "", body.carpeta || "", body.nombre || "", body.mime || "", body.contenido_base64 || ""));
       case "carpeta_dia": return json(await carpetaDia(sb, body.unidad || "", body.fecha || ""));
       case "enviar_correo": await verificarPuedeEnviar(sb, u.user.email || ""); return json(await enviarCorreo(sb, body));

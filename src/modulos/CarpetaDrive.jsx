@@ -257,6 +257,297 @@ const fmtMonto = (t) => `$${(Number(t.importe) || 0).toLocaleString("es-MX", { m
 const fmtTam = (b) => (b == null ? "" : b < 1024 ? `${b} B` : b < 1048576 ? `${(b / 1024).toFixed(0)} KB` : `${(b / 1048576).toFixed(1)} MB`);
 const fmtMod = (iso) => { if (!iso) return ""; const d = new Date(iso); return isNaN(d) ? "" : d.toLocaleDateString("es-MX", { day: "2-digit", month: "short", year: "2-digit" }); };
 
+/* ======================================================================
+   v3.67.0 — Crear transacción a partir de una carpeta de Drive, leyendo la
+   compra de Aspel SAE en PDF que ya está en la carpeta.
+   ====================================================================== */
+let pdfjsPromesa = null;
+async function pdfjs() {
+  if (!pdfjsPromesa) {
+    pdfjsPromesa = Promise.all([import("pdfjs-dist/legacy/build/pdf"), import("pdfjs-dist/legacy/build/pdf.worker.entry")])
+      .then(([m, w]) => { m.GlobalWorkerOptions.workerSrc = w.default || w; return m; })
+      .catch((e) => { pdfjsPromesa = null; throw new Error("No se pudo cargar la herramienta de PDF. Revisa tu conexión y vuelve a intentar. (" + (e?.message || e) + ")"); });
+  }
+  return pdfjsPromesa;
+}
+export async function leerCompraAspelPdf(bytes) {
+  const lib = await pdfjs();
+  const doc = await lib.getDocument({ data: bytes.slice(), verbosity: 0 }).promise;
+  const items = [];
+  for (let n = 1; n <= Math.min(doc.numPages, 4); n++) {
+    const c = await (await doc.getPage(n)).getTextContent();
+    for (const i of c.items) items.push({ str: i.str, x: i.transform[4], y: i.transform[5] - (n - 1) * 10000 });
+  }
+  return parseCompraAspel(items);
+}
+/* Compra de Aspel SAE ("Emisión de compras") → datos de la transacción.
+   Recibe los textos del PDF con su posición; arma renglones por altura. */
+function parseCompraAspel(items) {
+  const filas = [];
+  for (const it of items.filter((i) => String(i.str || "").trim()).sort((a, b) => b.y - a.y || a.x - b.x)) {
+    const f = filas.find((r) => Math.abs(r.y - it.y) <= 3);
+    if (f) f.items.push(it); else filas.push({ y: it.y, items: [it] });
+  }
+  const lineas = filas.sort((a, b) => b.y - a.y)
+    .map((r) => r.items.sort((a, b) => a.x - b.x).map((i) => String(i.str).replace(/\s+/g, " ").trim()).join("  "));
+  const texto = lineas.join("\n");
+  const sinEsp = (s) => String(s || "").replace(/\s+/g, "");
+  const num = (s) => { const v = Number(String(s || "").replace(/[$,\s]/g, "")); return Number.isFinite(v) ? v : null; };
+  const fecha = (s) => { const m = String(s || "").match(/(\d{2})\/(\d{2})\/(\d{4})/); return m ? `${m[3]}-${m[2]}-${m[1]}` : null; };
+  const buscar = (re) => { for (const l of lineas) { const m = l.match(re); if (m) return m; } return null; };
+
+  const esCompra = /Emisi[oó]n\s*de\s*compras/i.test(texto) || (/\bCOMPRA\b/.test(texto) && /PROVEEDOR\s*:/i.test(texto));
+  if (!esCompra) return { ok: false, error: "Este PDF no parece una compra de Aspel SAE (no trae \"Emisión de compras\")." };
+
+  const r = { ok: true, avisos: [] };
+  r.folio_compra = buscar(/N[uú]mero\s*:\s+([A-Z]{0,3}\d{3,})/i)?.[1] || null;
+  r.fecha_recepcion = fecha(buscar(/Fecha\s*Recepci[oó]n\s*:\s+(\d{2}\/\d{2}\/\d{4})/i)?.[1]);
+  const mSae = texto.match(/PROVEEDOR\s*:\s*\(\s*(\d{1,6})\s*\)/i);
+  r.sae = mSae ? String(Number(mSae[1])) : null;
+  const iProv = lineas.findIndex((l) => /^PROVEEDOR\s*:/i.test(l));
+  if (iProv >= 0) {
+    const sig = lineas[iProv + 1] || "";
+    r.proveedor_nombre = sig.split(/\s{2,}|Emisi[oó]n\s*de\s*compras|FECHA\s*PAGO/i)[0].trim() || null;
+  }
+  r.fecha_pago = fecha(buscar(/FECHA\s*PAGO\s*:\s+(\d{2}\/\d{2}\/\d{4})/i)?.[1]);
+  r.tipo_cambio = num(buscar(/TIPO\s*DE\s*CAMBIO\s*:\s+([\d.,]+)/i)?.[1]);
+  r.rfc = buscar(/R\.?F\.?C\.?\s*:\s*([A-ZÑ&]{3,4}\d{6}[A-Z0-9]{3})\b/)?.[1] || null;
+  r.banco = (buscar(/BANCO\s*NAC\s*:\s+([^\s].*?)(?:\s{2,}|$)/i)?.[1] || "").trim() || null;
+  r.clabe = (texto.match(/CLABE\s*INT\s*:\s*(\d{18})/i) || texto.replace(/ {2,}/g, " ").match(/CLABE\s*INT\s*:\s*(\d{18})/i) || [])[1] || null;
+  r.cuenta_contable = buscar(/CUENTA\s*CONTABLE\s*:\s*([\d-]+)/i)?.[1] || null;
+  r.referencia = (buscar(/REFERENCIA\s*PROVEEDOR\s*:\s+(\S+)/i)?.[1] || "").trim() || null;
+
+  // Partidas: renglones que terminan en 6 números (O.Imp, R.ISR, R.IVA, IVA %, C. unitario, importe).
+  const RE_REN = /^(?:(\d[\d.,]*)\s+)?(?:PROYECTO:\s+)?(\S+)\s+(.*?)\s+(\S+)\s+(-?[\d,]+\.\d+)\s+(-?[\d,]+\.\d+)\s+(-?[\d,]+\.\d+)\s+(-?[\d,]+\.\d+)\s+(-?[\d,]+\.\d+)\s+(-?[\d,]+\.\d+)$/;
+  r.renglones = [];
+  for (let i = 0; i < lineas.length; i++) {
+    const l = lineas[i].replace(/\s{2,}/g, " ");
+    const m = l.match(RE_REN);
+    if (!m) continue;
+    let clave = m[2];
+    const sig = (lineas[i + 1] || "").trim();
+    if (/-$/.test(clave) && /^[\dA-Z-]{2,}$/.test(sig)) { clave += sig; i++; }
+    r.renglones.push({
+      proyecto: /PROYECTO:/i.test(l), clave, descripcion: m[3].trim(), unidad: m[4],
+      ret_isr_pct: num(m[6]), ret_iva_pct: num(m[7]), iva_pct: num(m[8]), unitario: num(m[9]), importe: num(m[10]),
+    });
+  }
+  const conImporte = r.renglones.filter((x) => (x.importe || 0) !== 0);
+  const cc = r.renglones.find((x) => /^CC-?\d+/i.test(x.clave));
+  r.centro_costo = cc ? cc.clave.toUpperCase() : null;
+  r.centro_costo_nombre = cc ? cc.descripcion : null;
+  r.concepto = [...new Set(conImporte.map((x) => x.descripcion).filter(Boolean))].join(" / ") || null;
+
+  const tot = (re) => num(buscar(re)?.[1]);
+  r.subtotal = tot(/^Subtotal\s+(-?[\d,]+\.\d+)/i);
+  r.iva = tot(/^I\.?V\.?A\.?\s+(-?[\d,]+\.\d+)/i);
+  r.total = tot(/^Total\s+(-?[\d,]+\.\d+)/i);
+  const retTxt = (re) => tot(re);
+  r.ret_isr = retTxt(/^Ret(?:enci[oó]n)?\.?\s*I\.?S\.?R\.?\s+(-?[\d,]+\.\d+)/i);
+  r.ret_iva = retTxt(/^Ret(?:enci[oó]n)?\.?\s*I\.?V\.?A\.?\s+(-?[\d,]+\.\d+)/i);
+  if (r.ret_isr == null) { const v = conImporte.reduce((s, x) => s + (x.importe || 0) * (x.ret_isr_pct || 0) / 100, 0); r.ret_isr = v ? Math.round(v * 100) / 100 : 0; }
+  if (r.ret_iva == null) { const v = conImporte.reduce((s, x) => s + (x.importe || 0) * (x.ret_iva_pct || 0) / 100, 0); r.ret_iva = v ? Math.round(v * 100) / 100 : 0; }
+  const letra = lineas.find((l) => /\d{2}\/100/.test(l)) || "";
+  r.moneda = /D[OÓ]LAR|USD|DLLS|U\.?S\.?D/i.test(letra) ? "USD" : /M\.?\s*N\.?|PESOS/i.test(letra) ? "MXN" : (r.tipo_cambio && r.tipo_cambio > 1 ? "USD" : "MXN");
+  if (r.subtotal != null && r.total != null) {
+    const esperado = (r.subtotal || 0) + (r.iva || 0) - (r.ret_isr || 0) - (r.ret_iva || 0);
+    if (Math.abs(esperado - r.total) > 0.05) r.avisos.push(`Subtotal + IVA − retenciones (${esperado.toFixed(2)}) no cuadra con el Total (${r.total.toFixed(2)}): revisa el desglose.`);
+  }
+  if (!r.total) r.avisos.push("No encontré el Total en el PDF.");
+  if (!r.sae) r.avisos.push("No encontré el número de proveedor (SAE).");
+  return r;
+}
+
+const b64aBytes = (b64) => { const s = atob(b64); const u = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) u[i] = s.charCodeAt(i); return u; };
+const pareceCompra = (n) => /^[A-Z]{0,3}\d{5,}\.pdf$/i.test(n) || /compra|aspel|orden/i.test(n);
+
+function CrearDesdeCarpetaModal({ unidad, carpeta, ruta, transacciones, proveedores, alCerrar, onCrear, alLigarExistente }) {
+  const [archivos, setArchivos] = useState(null);
+  const [elegido, setElegido] = useState("");
+  const [leyendo, setLeyendo] = useState("");
+  const [error, setError] = useState("");
+  const [datos, setDatos] = useState(null);       // resultado del PDF
+  const [origen, setOrigen] = useState("");       // nombre del PDF leído
+  const [cat, setCat] = useState({ zonas: [], proyectos: [], cuentas: [] });
+  const [arrastre, setArrastre] = useState(false);
+  const inputRef = useRef(null);
+
+  useEffect(() => {
+    invocarDrive({ accion: "listar", unidad, carpeta: carpeta.id })
+      .then((r) => {
+        const pdfs = (r.items || []).filter((x) => !x.carpeta && (/pdf/i.test(x.mime || "") || /\.pdf$/i.test(x.nombre)));
+        pdfs.sort((a, b) => Number(pareceCompra(b.nombre)) - Number(pareceCompra(a.nombre)));
+        setArchivos(pdfs);
+        if (pdfs.length) setElegido(pdfs[0].id);
+      })
+      .catch((e) => { setArchivos([]); setError(e.message || String(e)); });
+    Promise.all([
+      supabase.from("zonas").select("nombre, grupo").eq("unidad", unidad),
+      supabase.from("proyectos").select("nombre, centro_costo").eq("unidad", unidad),
+    ]).then(([z, p]) => setCat((c) => ({ ...c, zonas: z.data || [], proyectos: p.data || [] })));
+  }, [unidad, carpeta.id]);
+
+  const procesar = async (bytes, nombre) => {
+    setError(""); setDatos(null);
+    const r = await leerCompraAspelPdf(bytes);
+    if (!r.ok) throw new Error(`${nombre}: ${r.error}`);
+    setDatos(r); setOrigen(nombre);
+  };
+  const leerDeDrive = async () => {
+    const a = (archivos || []).find((x) => x.id === elegido);
+    if (!a) return;
+    setLeyendo(`Leyendo ${a.nombre}…`);
+    try {
+      const d = await invocarDrive({ accion: "descargar", unidad, archivo: a.id });
+      await procesar(b64aBytes(d.base64), a.nombre);
+    } catch (e) { setError(e.message || String(e)); }
+    setLeyendo("");
+  };
+  const leerLocal = async (f) => {
+    if (!f) return;
+    setLeyendo(`Leyendo ${f.name}…`);
+    try { await procesar(new Uint8Array(await f.arrayBuffer()), f.name); }
+    catch (e) { setError(e.message || String(e)); }
+    setLeyendo("");
+  };
+
+  // Datos de la ruta de la carpeta
+  const nombres = [...ruta.map((x) => x.nombre), carpeta.nombre];
+  const fechaRuta = nombres.map(fechaDeCarpeta).find((f) => f && Number(f.slice(5, 7)) >= 1 && Number(f.slice(5, 7)) <= 12) || "";
+  const iProv = nombres.findIndex((n) => /^\s*(REVISANDO\s*\(\s*)?\d{1,6}\s*[-\s]/i.test(n));
+  const regionRuta = iProv > 0 && !/\d{6}/.test(nombres[iProv - 1]) ? nombres[iProv - 1] : "";
+  const esConcepto = iProv >= 0 && iProv < nombres.length - 1 && !RE_AUX.test(carpeta.nombre.trim());
+
+  // Cuentas del proveedor para casar la CLABE
+  const prov = datos?.sae ? proveedores.find((p) => p.unidad === unidad && String(Number(String(p.id_sae || "").replace(/\D/g, "")) || "") === datos.sae) : null;
+  useEffect(() => {
+    if (!prov?.id) return;
+    supabase.from("proveedor_cuentas").select("id, clabe, banco").eq("proveedor_id", prov.id)
+      .then(({ data }) => setCat((c) => ({ ...c, cuentas: data || [] })));
+  }, [prov?.id]);
+
+  let seed = null, filas = [], dupes = [];
+  if (datos) {
+    const zonasReg = regionRuta ? cat.zonas.filter((z) => normTxt(z.grupo) === normTxt(regionRuta)) : [];
+    const zona = zonasReg.find((z) => normTxt(z.nombre) === normTxt(regionRuta)) || (zonasReg.length === 1 ? zonasReg[0] : null);
+    const proyecto = datos.centro_costo ? cat.proyectos.find((p) => String(p.centro_costo || "").toUpperCase() === datos.centro_costo) : null;
+    const cuenta = datos.clabe ? cat.cuentas.find((c) => String(c.clabe || "").replace(/\D/g, "") === datos.clabe) : null;
+    const dia = fechaRuta || datos.fecha_pago || "";
+    seed = {
+      unidad_detectada: unidad,
+      dia,
+      proveedor_id: prov?.id || "", proveedor: prov?.nombre || datos.proveedor_nombre || "",
+      cuenta_id: cuenta?.id || "",
+      concepto_detallado: esConcepto ? carpeta.nombre : (datos.concepto || ""),
+      importe: datos.total ?? "", subtotal: datos.subtotal, iva: datos.iva, ret_isr: datos.ret_isr || null, ret_iva: datos.ret_iva || null,
+      moneda: datos.moneda === "USD" ? "USD" : "MXP",
+      folio_compra_sae: datos.folio_compra || "", folio_factura: datos.referencia || "",
+      banco_importado: datos.banco || null, clabe_importada: datos.clabe || null,
+      zona: zona?.nombre || "", proyecto: proyecto?.nombre || "",
+      partida_id: "",
+    };
+    const f = (campo, valor, de, aviso) => filas.push({ campo, valor, de, aviso });
+    f("Día de pago programado", dia, fechaRuta ? "carpeta" : "PDF",
+      fechaRuta && datos.fecha_pago && datos.fecha_pago !== fechaRuta ? `El PDF dice FECHA PAGO ${datos.fecha_pago}; se usa el día de la carpeta.` : "");
+    f("Proveedor", seed.proveedor, prov ? "catálogo (SAE " + datos.sae + ")" : "PDF", prov ? "" : `SAE ${datos.sae || "?"} no está en el catálogo de ${unidad}: elígelo en el formulario.`);
+    f("Cuenta bancaria", cuenta ? `${cuenta.banco || ""} · ${cuenta.clabe}` : (datos.clabe ? `${datos.banco || ""} · ${datos.clabe}` : ""), cuenta ? "catálogo" : "PDF",
+      datos.clabe && !cuenta ? "Esa CLABE no está registrada para el proveedor: elige o da de alta la cuenta." : "");
+    f("Concepto", seed.concepto_detallado, esConcepto ? "carpeta" : "PDF", "");
+    f("Importe (total)", datos.total != null ? fmtMonto({ importe: datos.total, moneda: seed.moneda }) : "", "PDF", "");
+    f("Subtotal / IVA / Ret.", [datos.subtotal, datos.iva, datos.ret_isr, datos.ret_iva].map((v) => (v == null ? "—" : Number(v).toLocaleString("es-MX", { minimumFractionDigits: 2 }))).join(" / "), "PDF", "");
+    f("Folio compra SAE", seed.folio_compra_sae, "PDF", "");
+    f("Folio factura", seed.folio_factura, "PDF (referencia proveedor)", "");
+    f("Zona", seed.zona, regionRuta ? `carpeta (${regionRuta})` : "", regionRuta && !zona ? `La región "${regionRuta}" tiene varias zonas o ninguna: elígela.` : "");
+    f("Proyecto", seed.proyecto, proyecto ? `centro de costo ${datos.centro_costo}` : "",
+      datos.centro_costo && !proyecto ? `El centro de costo ${datos.centro_costo} (${datos.centro_costo_nombre || ""}) no está en el catálogo de proyectos: elígelo.` : "");
+    f("Partida", "", "", "Elígela en el formulario.");
+    // Posibles duplicados
+    dupes = transacciones.filter((t) => t.unidad_detectada === unidad && !t.cancelada_en && (
+      (seed.folio_compra_sae && String(t.folio_compra_sae || "").trim().toUpperCase() === seed.folio_compra_sae.toUpperCase())
+      || (prov && t.proveedor_id === prov.id && Math.abs((Number(t.importe) || 0) - (Number(datos.total) || 0)) < 0.01)
+    )).slice(0, 5);
+  }
+
+  const zonaSoltar = {
+    onDragOver: (e) => { if ([...(e.dataTransfer?.types || [])].includes("Files")) { e.preventDefault(); setArrastre(true); } },
+    onDragLeave: () => setArrastre(false),
+    onDrop: (e) => { e.preventDefault(); setArrastre(false); leerLocal(e.dataTransfer.files?.[0]); },
+  };
+
+  return (
+    <div onClick={alCerrar} style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.4)", zIndex: 1000, display: "flex", alignItems: "center", justifyContent: "center", padding: 20 }}>
+      <div onClick={(e) => e.stopPropagation()} {...zonaSoltar}
+        style={{ background: T.panel, border: `1px solid ${arrastre ? T.accent : T.border}`, borderRadius: 12, width: "min(820px, 100%)", maxHeight: "88vh", display: "flex", flexDirection: "column" }}>
+        <div style={{ padding: "14px 18px", borderBottom: `1px solid ${T.border}` }}>
+          <div style={{ fontSize: 16, fontWeight: 700 }}>➕ Crear transacción desde la carpeta</div>
+          <div style={{ fontSize: 12.5, color: T.textDim, marginTop: 4 }}>{nombres.join(" › ")}</div>
+        </div>
+        <div style={{ overflowY: "auto", padding: "12px 18px", flex: 1 }}>
+          {!datos && <>
+            <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 6 }}>1. Elige la compra de Aspel (PDF)</div>
+            {archivos === null && <div style={{ fontSize: 13, color: T.textFaint }}>Leyendo la carpeta…</div>}
+            {archivos && !archivos.length && <div style={{ fontSize: 13, color: T.textFaint }}>No hay PDF en esta carpeta.</div>}
+            {(archivos || []).map((a) => (
+              <label key={a.id} style={{ display: "flex", gap: 10, alignItems: "center", padding: "7px 10px", borderRadius: 8, cursor: "pointer",
+                       background: elegido === a.id ? `${T.accent}1f` : "transparent", borderBottom: `1px solid ${T.borderSoft}` }}>
+                <input type="radio" name="pdf-aspel" checked={elegido === a.id} onChange={() => setElegido(a.id)} />
+                <span style={{ fontSize: 14, flex: 1 }}>{a.nombre}</span>
+                {pareceCompra(a.nombre) && <span style={{ fontSize: 11, color: T.green }}>parece compra</span>}
+                <span style={{ fontSize: 12, color: T.textFaint }}>{fmtTam(a.tamano)}</span>
+              </label>
+            ))}
+            <div style={{ display: "flex", gap: 10, alignItems: "center", marginTop: 10, flexWrap: "wrap" }}>
+              <Button onClick={leerDeDrive} disabled={!elegido || !!leyendo}>{leyendo || "Leer PDF elegido"}</Button>
+              <Button variant="ghost" onClick={() => inputRef.current?.click()} disabled={!!leyendo}>Elegir PDF de mi computadora</Button>
+              <span style={{ fontSize: 12, color: T.textFaint }}>…o arrastra el PDF a esta ventana.</span>
+              <input ref={inputRef} type="file" accept="application/pdf,.pdf" style={{ display: "none" }} onChange={(e) => leerLocal(e.target.files?.[0])} />
+            </div>
+          </>}
+          {error && <div style={{ fontSize: 13, color: T.red, marginTop: 10, lineHeight: 1.5 }}>{error}</div>}
+
+          {datos && <>
+            <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 6 }}>
+              2. Revisa lo que se va a precargar <span style={{ fontWeight: 400, color: T.textFaint }}>· leído de {origen}</span>
+              <button type="button" onClick={() => { setDatos(null); setError(""); }} style={{ marginLeft: 10, border: "none", background: "transparent", color: T.accent, cursor: "pointer", fontSize: 12 }}>usar otro PDF</button>
+            </div>
+            {dupes.length > 0 && (
+              <div style={{ border: `1px solid ${T.amber}`, borderRadius: 8, padding: "8px 12px", marginBottom: 10, fontSize: 12.5 }}>
+                <b style={{ color: T.amberDim }}>⚠ Ya hay transacciones parecidas</b> (mismo folio SAE, o mismo proveedor e importe):
+                {dupes.map((t) => (
+                  <div key={t.id} style={{ display: "flex", gap: 8, alignItems: "center", marginTop: 4 }}>
+                    <span style={{ flex: 1 }}>{t.folio_transaccion || "(borrador)"} · {t.concepto_detallado || ""} · {fmtMonto(t)} · {t.dia || ""}{t.folio_compra_sae ? ` · SAE ${t.folio_compra_sae}` : ""}</span>
+                    <Button variant="ghost" onClick={() => alLigarExistente?.(t)}>🔗 Ligar a esta</Button>
+                  </div>
+                ))}
+              </div>
+            )}
+            <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13 }}>
+              <tbody>
+                {filas.map((x) => (
+                  <tr key={x.campo} style={{ borderBottom: `1px solid ${T.borderSoft}` }}>
+                    <td style={{ padding: "6px 8px", color: T.textDim, whiteSpace: "nowrap", verticalAlign: "top" }}>{x.campo}</td>
+                    <td style={{ padding: "6px 8px", fontWeight: 600, verticalAlign: "top" }}>
+                      {x.valor || <span style={{ color: T.textFaint, fontWeight: 400 }}>—</span>}
+                      {x.aviso && <div style={{ fontSize: 11.5, fontWeight: 400, color: T.amberDim, marginTop: 2 }}>{x.aviso}</div>}
+                    </td>
+                    <td style={{ padding: "6px 8px", fontSize: 11.5, color: T.textFaint, whiteSpace: "nowrap", verticalAlign: "top" }}>{x.de}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            {datos.avisos.map((a) => <div key={a} style={{ fontSize: 12.5, color: T.amberDim, marginTop: 6 }}>⚠ {a}</div>)}
+          </>}
+        </div>
+        <div style={{ padding: "12px 18px", borderTop: `1px solid ${T.border}`, display: "flex", gap: 10, justifyContent: "flex-end", alignItems: "center" }}>
+          {datos && <span style={{ fontSize: 12, color: T.textFaint, flex: 1 }}>Se abre el formulario de Nueva transacción con estos datos; al guardarla, la carpeta queda ligada.</span>}
+          <Button variant="ghost" onClick={alCerrar}>Cancelar</Button>
+          {datos && <Button onClick={() => onCrear?.(seed, carpeta)}>Abrir formulario prellenado</Button>}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 /* v3.66.0 — Ligar a mano una carpeta del explorador con una transacción.
    Propone primero las del mismo día (DDMMAA de la ruta) y proveedor (número SAE). */
 function LigarCarpetaModal({ unidad, carpeta, ruta, transacciones, proveedores, alCerrar, alLigar }) {
@@ -370,7 +661,7 @@ function LigarCarpetaModal({ unidad, carpeta, ruta, transacciones, proveedores, 
   );
 }
 
-function ArbolDrive({ unidad, transacciones = [], proveedores = [] }) {
+function ArbolDrive({ unidad, transacciones = [], proveedores = [], onCrearTransaccion }) {
   /* v3.65.0 — Explorador de dos paneles: a la izquierda las carpetas (árbol), a la derecha
      el contenido de la carpeta elegida, con ruta, buscador y zona para soltar archivos. */
   const [nodos, setNodos] = useState({});          // carpeta_id ("raiz" para la raíz) -> { cargando, items, error }
@@ -380,6 +671,7 @@ function ArbolDrive({ unidad, transacciones = [], proveedores = [] }) {
   const [ruta, setRuta] = useState([]);            // [{ id, nombre }] desde la raíz (sin incluirla) hasta la carpeta actual
   const [marcado, setMarcado] = useState(null);    // archivo resaltado al llegar desde la búsqueda
   const [ligarCarpeta, setLigarCarpeta] = useState(null); // { carpeta, ruta, recargar }
+  const [crearDesde, setCrearDesde] = useState(null);     // { carpeta, ruta, recargar }
   const actual = ruta.length ? ruta[ruta.length - 1].id : "raiz";
 
   const cargar = async (id) => {
@@ -558,6 +850,10 @@ function ArbolDrive({ unidad, transacciones = [], proveedores = [] }) {
           </div>
           {avisoSubida(it.id)}
         </div>
+        {it.carpeta && !it.ligada && onCrearTransaccion && (
+          <Button variant="ghost" title="Crear una transacción con los datos de la compra de Aspel que está en esta carpeta"
+            onClick={(e) => { e.stopPropagation(); setCrearDesde({ carpeta: { id: it.id, nombre: it.nombre }, ruta, recargar: actual }); }}>➕ Crear</Button>
+        )}
         {it.carpeta && !it.ligada && (
           <Button variant="ghost" title="Ligar esta carpeta a una transacción"
             onClick={(e) => { e.stopPropagation(); setLigarCarpeta({ carpeta: { id: it.id, nombre: it.nombre }, ruta, recargar: actual }); }}>🔗 Ligar</Button>
@@ -628,6 +924,10 @@ function ArbolDrive({ unidad, transacciones = [], proveedores = [] }) {
                 </>}
               </div>
               {!busq && <>
+                {ruta.length > 0 && !ligadaActual && onCrearTransaccion && (
+                  <Button variant="ghost" title="Crear una transacción con los datos de la compra de Aspel de esta carpeta"
+                    onClick={() => setCrearDesde({ carpeta: ruta[ruta.length - 1], ruta: ruta.slice(0, -1), recargar: ruta.length > 1 ? ruta[ruta.length - 2].id : "raiz" })}>➕ Crear transacción</Button>
+                )}
                 {ruta.length > 0 && !ligadaActual && (
                   <Button variant="ghost" title="Ligar la carpeta abierta a una transacción"
                     onClick={() => setLigarCarpeta({ carpeta: ruta[ruta.length - 1], ruta: ruta.slice(0, -1), recargar: ruta.length > 1 ? ruta[ruta.length - 2].id : "raiz" })}>🔗 Ligar esta carpeta</Button>
@@ -682,6 +982,23 @@ function ArbolDrive({ unidad, transacciones = [], proveedores = [] }) {
       )}
       <input ref={inputRef} type="file" multiple style={{ display: "none" }}
         onChange={(e) => subirA(destinoRef.current, e.target.files)} />
+      {crearDesde && (
+        <CrearDesdeCarpetaModal unidad={unidad} carpeta={crearDesde.carpeta} ruta={crearDesde.ruta}
+          transacciones={transacciones} proveedores={proveedores}
+          alCerrar={() => setCrearDesde(null)}
+          alLigarExistente={(t) => {
+            if (!window.confirm(`¿Ligar la carpeta "${crearDesde.carpeta.nombre}" a ${t.folio_transaccion || "esa transacción"} en lugar de crear una nueva?`)) return;
+            const k = crearDesde.recargar;
+            invocarDrive({ accion: "ligar", transaccion_id: t.id, carpeta: crearDesde.carpeta.id, copiar: false })
+              .then(() => { setCrearDesde(null); cargar(k); if (k !== actual) cargar(actual); })
+              .catch((e) => alert(e.message || String(e)));
+          }}
+          onCrear={(seed, carpeta) => {
+            const k = crearDesde.recargar;
+            setCrearDesde(null);
+            onCrearTransaccion(seed, carpeta, () => { cargar(k); if (k !== actual) cargar(actual); });
+          }} />
+      )}
       {ligarCarpeta && (
         <LigarCarpetaModal unidad={unidad} carpeta={ligarCarpeta.carpeta} ruta={ligarCarpeta.ruta}
           transacciones={transacciones} proveedores={proveedores}
@@ -695,7 +1012,7 @@ function ArbolDrive({ unidad, transacciones = [], proveedores = [] }) {
   );
 }
 
-export function EscaneoDrivePanel({ unidad, transacciones = [], proveedores = [], gruposZona = {} }) {
+export function EscaneoDrivePanel({ unidad, transacciones = [], proveedores = [], gruposZona = {}, onCrearTransaccion }) {
   const [habilitada, setHabilitada] = useState(null);
   const [avance, setAvance] = useState("");
   const [filas, setFilas] = useState(null);
@@ -996,7 +1313,7 @@ export function EscaneoDrivePanel({ unidad, transacciones = [], proveedores = []
           </div>
         )}
         <div style={{ display: vista === "ligar" && !arbolAbajo ? "none" : "block" }}>
-          <ArbolDrive unidad={unidad} transacciones={transacciones} proveedores={proveedores} />
+          <ArbolDrive unidad={unidad} transacciones={transacciones} proveedores={proveedores} onCrearTransaccion={onCrearTransaccion} />
         </div>
       </div>
     </div>

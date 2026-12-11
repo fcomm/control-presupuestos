@@ -245,7 +245,8 @@ async function sincronizar(sb: ReturnType<typeof createClient>, txId: string) {
   // Adjuntos de la transacción + los de su Solicitud (y del concepto de la Solicitud).
   const lista: { id: string; categoria: string; nombre: string; drive_file_id: string | null; storage_path: string | null; mime: string | null }[] = [];
   const sel = "id, categoria, nombre, drive_file_id, storage_path, mime, estado";
-  const a1 = await sb.from("adjuntos").select(sel).eq("entidad", "transaccion").eq("entidad_id", tx.id).in("categoria", CATS_TX).neq("estado", "por_borrar");
+  // v3.81.0: los reconocidos en la carpeta ligada (vinculado_drive) ya están en ella: no se copian.
+  const a1 = await sb.from("adjuntos").select(sel).eq("entidad", "transaccion").eq("entidad_id", tx.id).in("categoria", CATS_TX).neq("estado", "por_borrar").eq("vinculado_drive", false);
   lista.push(...(a1.data || []));
   if (tx.solicitud_id) {
     const a2 = await sb.from("adjuntos").select(sel).eq("entidad", "solicitud").eq("entidad_id", tx.solicitud_id).neq("estado", "por_borrar");

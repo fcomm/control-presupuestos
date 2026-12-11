@@ -7,7 +7,7 @@
 import { useState, useEffect, useRef } from "react";
 import { supabase } from "../supabaseClient";
 import { T } from "../base/tema";
-import { Button, TextInput } from "../base/ui";
+import { Button, TextInput, Select } from "../base/ui";
 
 export async function invocarDrive(body) {
   const { data, error } = await supabase.functions.invoke("drive-programaciones", { body });
@@ -56,6 +56,7 @@ export function CarpetaDrivePanel({ transaccion }) {
   const [liga, setLiga] = useState("");
   const [candidatas, setCandidatas] = useState(null);
   const [copiarAlLigar, setCopiarAlLigar] = useState(true);
+  const [reconocer, setReconocer] = useState(false);
 
   const leer = async () => {
     const { data } = await supabase.from("drive_prog_carpetas").select("*").eq("transaccion_id", t.id).maybeSingle();
@@ -96,7 +97,7 @@ export function CarpetaDrivePanel({ transaccion }) {
   };
   const ligar = (valor) => correr("Ligando…", async () => {
     const r = await invocarDrive({ accion: "ligar", transaccion_id: t.id, carpeta: valor, copiar: copiarAlLigar });
-    setLigando(false); setLiga(""); return r;
+    setLigando(false); setLiga(""); setReconocer(true); return r;
   });
   /* v3.63.0: quitar la liga (la carpeta y sus archivos se quedan en Drive). */
   const desligar = () => {
@@ -132,7 +133,15 @@ export function CarpetaDrivePanel({ transaccion }) {
           {ligando ? "Cancelar" : carpeta ? "Cambiar carpeta" : "Ligar carpeta existente"}
         </Button>
         {carpeta && !ligando && (
+          <Button type="button" variant="ghost" disabled={!!trabajando} onClick={() => setReconocer(true)}
+            title="Registrar como adjuntos los archivos que ya están en la carpeta (sin copiarlos)">Reconocer archivos</Button>
+        )}
+        {carpeta && !ligando && (
           <Button type="button" variant="ghost" disabled={!!trabajando} onClick={desligar} title="Quitar la liga (no borra nada en Drive)">Desligar</Button>
+        )}
+        {reconocer && carpeta && (
+          <ReconocerArchivosModal unidad={t.unidad_detectada} tx={t} alCerrar={() => setReconocer(false)}
+            alTerminar={() => window.dispatchEvent(new CustomEvent("adjuntos-cambiaron", { detail: { transaccionId: t.id } }))} />
         )}
       </div>
       {aviso && <div style={{ fontSize: 11.5, color: colorAviso, marginTop: 6, lineHeight: 1.5 }}>{aviso.texto}</div>}
@@ -699,6 +708,232 @@ function CrearDesdeCarpetaModal({ unidad, carpeta, ruta, transacciones, proveedo
   );
 }
 
+/* ======================================================================
+   v3.81.0 — Reconocer los archivos de la carpeta ligada.
+   Al ligar una carpeta a mano, la app clasifica los archivos que ya están
+   en ella y los registra como adjuntos de la transacción SIN copiarlos
+   (vinculado_drive). Lo seguro se registra solo; lo dudoso se pregunta.
+   ====================================================================== */
+const CATS_RECONOCER = [
+  { value: "factura", label: "Factura PDF" }, { value: "xml", label: "Factura XML" },
+  { value: "cotizacion", label: "Cotización" }, { value: "comprobante", label: "Comprobante de pago" },
+  { value: "rep", label: "Complemento de pago (REP)" }, { value: "soporte", label: "Soporte" },
+];
+const sinAc = (s) => String(s || "").normalize("NFD").replace(/[̀-ͯ]/g, "");
+/* Clasifica un archivo por su contenido (texto del PDF o XML) y, si no alcanza, por su nombre.
+   `texto` es opcional: el que ya se haya leído. Devuelve { cat, motivo, texto }. */
+export async function clasificarArchivo(archivo, permitidas = CATS_RECONOCER.map((c) => c.value)) {
+  const ok = (cat, motivo, texto = "") => (permitidas.includes(cat) ? { cat, motivo, texto } : { cat: null, motivo: "", texto });
+  const nombre = String(archivo.name || "");
+  const ext = (nombre.match(/\.([a-z0-9]+)$/i) || [])[1]?.toLowerCase() || "";
+  let texto = "";
+  try {
+    if (ext === "xml" || /xml/.test(archivo.type || "")) {
+      texto = (await archivo.slice(0, 300000).text()) || "";
+      if (/<(cfdi:)?Comprobante\b/i.test(texto)) {
+        const tipo = (texto.match(/TipoDeComprobante\s*=\s*"([A-Z])"/i) || [])[1]?.toUpperCase();
+        if (tipo === "P" || /pago20:Pagos|pago10:Pagos/i.test(texto)) return ok("rep", "XML de complemento de pago", texto);
+        return ok("xml", "XML de CFDI", texto);
+      }
+    } else if (ext === "pdf" || /pdf/.test(archivo.type || "")) {
+      try {
+        const lib = await pdfjs();
+        const doc = await lib.getDocument({ data: new Uint8Array(await archivo.arrayBuffer()), verbosity: 0 }).promise;
+        for (let n = 1; n <= Math.min(2, doc.numPages); n++) {
+          const c = await (await doc.getPage(n)).getTextContent();
+          texto += " " + c.items.map((i) => i.str).join(" ");
+        }
+      } catch { /* PDF escaneado o ilegible */ }
+      const t = sinAc(texto).toUpperCase().replace(/\s+/g, " ");
+      if (t.length > 40) {
+        if (/COMPLEMENTO (DE|PARA) (RECEPCION DE )?PAGOS?|RECEPCION DE PAGOS|CFDI DE PAGO|TIPO DE COMPROBANTE:? ?P\b/.test(t)) return ok("rep", "complemento de pago", texto);
+        if (/DETALLE DE PAGO|DETALLE DE OPERACION|SU TRANSFERENCIA HA SIDO|CLAVE DE RASTREO|BANCANET|COMPROBANTE DE (PAGO|TRANSFERENCIA|OPERACION)|NUMERO DE AUTORIZACION|PAGO DE CONTRIBUCIONES/.test(t))
+          return ok("comprobante", "comprobante bancario", texto);
+        if (/FOLIO FISCAL|COMPROBANTE FISCAL DIGITAL|SELLO DIGITAL DEL (CFDI|SAT)|CADENA ORIGINAL/.test(t)) return ok("factura", "factura (CFDI)", texto);
+        if (/COTIZACION|PRESUPUESTO|PROPUESTA ECONOMICA/.test(t)) return ok("cotizacion", "cotización", texto);
+        if (/EMISION DE COMPRAS|SOLICITUD DE PAGO A PROVEEDORES|ORDEN DE COMPRA/.test(t)) return ok("soporte", "documento interno (compra / solicitud)", texto);
+      }
+    }
+  } catch { /* sigue por el nombre */ }
+  const n = sinAc(nombre).toUpperCase();
+  if (/\bREP\b|COMPLEMENTO/.test(n)) return ok("rep", "por el nombre del archivo", texto);
+  if (/^CP[ _-]|COMPROBANTE|TRANSFER|SPEI/.test(n)) return ok("comprobante", "por el nombre del archivo", texto);
+  if (/COTIZ/.test(n)) return ok("cotizacion", "por el nombre del archivo", texto);
+  if (/FACTURA|^FA[ _-]/.test(n) && ext === "pdf") return ok("factura", "por el nombre del archivo", texto);
+  if (ext === "xml") return ok("xml", "por la extensión", texto);
+  return { cat: null, motivo: "", texto };
+}
+
+/* Llaves con las que se reconoce a qué transacción pertenece un archivo cuando la carpeta
+   guarda varias: folio de compra SAE, folio de factura, UUID (si lo hay) e importe. */
+const normLlave = (x) => String(x || "").toUpperCase().replace(/\.(PDF|XML)$/i, "").replace(/O/g, "0").replace(/[^A-Z0-9]/g, "");
+const llavesDe = (t) => [t.folio_compra_sae, t.folio_factura].map(normLlave).filter((k) => k.length >= 3);
+function coincideCon(t, nombre, texto) {
+  const hay = normLlave(nombre) + " " + normLlave(String(texto || "").slice(0, 20000));
+  const porFolio = llavesDe(t).some((k) => hay.includes(k));
+  const total = (String(texto || "").match(/\bTotal\s*=\s*"([\d.]+)"/) || [])[1];
+  const porImporte = total && Math.abs(Number(total) - (Number(t.importe) || 0)) < 0.01;
+  return porFolio || !!porImporte;
+}
+const b64aBytes2 = (b64) => { const s = atob(b64); const u = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) u[i] = s.charCodeAt(i); return u; };
+
+export function ReconocerArchivosModal({ unidad, tx, alCerrar, alTerminar }) {
+  const [estado, setEstado] = useState("Leyendo la carpeta…");
+  const [filas, setFilas] = useState(null);       // [{ f, cat, motivo, pertenece, marcado, hecho }]
+  const [registrados, setRegistrados] = useState([]);
+  const [error, setError] = useState("");
+  const [trabajando, setTrabajando] = useState(false);
+
+  const registrar = async (lista) => {
+    const hechos = [];
+    for (const x of lista) {
+      const { error: e } = await supabase.from("adjuntos").insert({
+        entidad: "transaccion", entidad_id: tx.id, categoria: x.cat, nombre: x.f.nombre, mime: x.f.mime || null,
+        tamano: x.f.tamano || null, drive_file_id: x.f.id, drive_link: x.f.url || null, estado: "en_drive",
+        vinculado_drive: true, verificado_en: new Date().toISOString(),
+      });
+      if (e) throw new Error(`${x.f.nombre}: ${e.message}`);
+      hechos.push(x);
+    }
+    return hechos;
+  };
+
+  useEffect(() => {
+    let vivo = true;
+    (async () => {
+      try {
+        const { data: liga } = await supabase.from("drive_prog_carpetas").select("carpeta_id").eq("transaccion_id", tx.id).maybeSingle();
+        if (!liga) throw new Error("La transacción no tiene carpeta ligada.");
+        const [lista, otrasLigas] = await Promise.all([
+          invocarDrive({ accion: "listar", unidad, carpeta: liga.carpeta_id }),
+          supabase.from("drive_prog_carpetas").select("transaccion_id").eq("carpeta_id", liga.carpeta_id).neq("transaccion_id", tx.id),
+        ]);
+        const otrasIds = (otrasLigas.data || []).map((x) => x.transaccion_id);
+        const { data: otras } = otrasIds.length
+          ? await supabase.from("transacciones").select("id, folio_transaccion, folio_compra_sae, folio_factura, importe").in("id", otrasIds)
+          : { data: [] };
+        const archivos = (lista.items || []).filter((x) => !x.carpeta);
+        const ids = archivos.map((x) => x.id);
+        // Lo que ya está registrado (en esta u otra transacción) o es copia que hizo la app.
+        const [ya1, ya2] = ids.length ? await Promise.all([
+          supabase.from("adjuntos").select("drive_file_id").in("drive_file_id", ids).neq("estado", "por_borrar"),
+          supabase.from("drive_prog_archivos").select("drive_file_id").in("drive_file_id", ids),
+        ]) : [{ data: [] }, { data: [] }];
+        const ya = new Set([...(ya1.data || []), ...(ya2.data || [])].map((x) => x.drive_file_id));
+        const nuevos = archivos.filter((x) => !ya.has(x.id));
+        const res = [];
+        let sinPermiso = false;
+        for (const [i, f] of nuevos.entries()) {
+          if (!vivo) return;
+          setEstado(`Reconociendo ${i + 1} de ${nuevos.length}: ${f.nombre}`);
+          let file = new File([], f.nombre, { type: f.mime || "" });
+          if (/\.(pdf|xml)$/i.test(f.nombre) && (f.tamano || 0) <= 8 * 1048576 && !sinPermiso) {
+            try {
+              const d = await invocarDrive({ accion: "descargar", unidad, archivo: f.id });
+              file = new File([b64aBytes2(d.base64)], f.nombre, { type: d.mime || f.mime || "" });
+            } catch (e) { if (/permiso/i.test(e.message || "")) sinPermiso = true; }
+          }
+          const c = await clasificarArchivo(file);
+          const deEsta = coincideCon(tx, f.nombre, c.texto);
+          const deOtra = (otras || []).find((o) => coincideCon(o, f.nombre, c.texto));
+          const pertenece = !otrasIds.length ? "esta" : deEsta ? "esta" : deOtra ? "otra" : "duda";
+          res.push({ f, cat: c.cat || "", motivo: c.motivo, pertenece, otraFolio: deOtra?.folio_transaccion || "", marcado: pertenece === "esta" });
+        }
+        // Lo seguro (tipo reconocido y sin duda de a quién pertenece) se registra solo.
+        const seguros = res.filter((x) => x.cat && x.pertenece === "esta");
+        const hechos = seguros.length ? await registrar(seguros) : [];
+        if (!vivo) return;
+        setRegistrados(hechos);
+        setFilas(res.filter((x) => !hechos.includes(x)));
+        setEstado(sinPermiso ? "Sin permiso de lectura de Drive: algunos se clasificaron solo por su nombre." : "");
+        if (hechos.length) alTerminar?.();
+      } catch (e) { if (vivo) { setError(e.message || String(e)); setEstado(""); } }
+    })();
+    return () => { vivo = false; };
+  }, [tx.id]);
+
+  const pendientes = (filas || []).filter((x) => x.pertenece !== "otra");
+  const deOtras = (filas || []).filter((x) => x.pertenece === "otra");
+  const listos = pendientes.filter((x) => x.marcado && x.cat);
+  const confirmar = async () => {
+    setTrabajando(true); setError("");
+    try {
+      const hechos = await registrar(listos);
+      setRegistrados((r) => [...r, ...hechos]);
+      setFilas((fs) => fs.filter((x) => !hechos.includes(x)));
+      alTerminar?.();
+    } catch (e) { setError(e.message || String(e)); }
+    setTrabajando(false);
+  };
+  const cambiar = (x, cambios) => setFilas((fs) => fs.map((y) => (y === x ? { ...y, ...cambios } : y)));
+  const etiqueta = (v) => CATS_RECONOCER.find((c) => c.value === v)?.label || v;
+
+  return (
+    <div onClick={alCerrar} style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.4)", zIndex: 1001, display: "flex", alignItems: "center", justifyContent: "center", padding: 20 }}>
+      <div onClick={(e) => e.stopPropagation()} style={{ background: T.panel, border: `1px solid ${T.border}`, borderRadius: 12, width: "min(780px, 100%)", maxHeight: "86vh", display: "flex", flexDirection: "column" }}>
+        <div style={{ padding: "14px 18px", borderBottom: `1px solid ${T.border}` }}>
+          <div style={{ fontSize: 16, fontWeight: 700 }}>🔎 Archivos de la carpeta · {tx.folio_transaccion || "transacción"}</div>
+          <div style={{ fontSize: 12.5, color: T.textDim, marginTop: 4 }}>
+            Se registran como adjuntos de la transacción sin copiarlos: siguen en la carpeta, y quitarlos de la transacción no los borra de Drive.
+          </div>
+        </div>
+        <div style={{ overflowY: "auto", padding: "12px 18px", flex: 1, fontSize: 13 }}>
+          {estado && <div style={{ color: T.textDim, marginBottom: 8 }}>{estado}</div>}
+          {error && <div style={{ color: T.red, marginBottom: 8 }}>{error}</div>}
+          {registrados.length > 0 && (
+            <div style={{ marginBottom: 12 }}>
+              <div style={{ fontWeight: 600, color: T.green, marginBottom: 4 }}>Registrados ({registrados.length})</div>
+              {registrados.map((x) => (
+                <div key={x.f.id} style={{ padding: "2px 0" }}>✓ {x.f.nombre} → <b>{etiqueta(x.cat)}</b> <span style={{ color: T.textFaint }}>({x.motivo || "elegido"})</span></div>
+              ))}
+            </div>
+          )}
+          {filas && !pendientes.length && !deOtras.length && !registrados.length && !error && (
+            <div style={{ color: T.textFaint }}>No hay archivos nuevos en la carpeta: todo lo que tiene ya está registrado.</div>
+          )}
+          {pendientes.length > 0 && (
+            <div style={{ marginBottom: 12 }}>
+              <div style={{ fontWeight: 600, color: T.amberDim, marginBottom: 4 }}>Por confirmar ({pendientes.length})</div>
+              <div style={{ fontSize: 12, color: T.textFaint, marginBottom: 6 }}>
+                Marca los que son de esta transacción y elige su tipo. {pendientes.some((x) => x.pertenece === "duda") && "La carpeta guarda otras transacciones y no pude saber de cuál son estos."}
+              </div>
+              {pendientes.map((x) => (
+                <div key={x.f.id} style={{ display: "flex", gap: 10, alignItems: "center", padding: "5px 0", borderBottom: `1px solid ${T.borderSoft}` }}>
+                  <input type="checkbox" checked={!!x.marcado} onChange={(e) => cambiar(x, { marcado: e.target.checked })} />
+                  <span style={{ flex: 1, minWidth: 0, wordBreak: "break-word" }}>{x.f.nombre}
+                    {x.pertenece === "duda" && <span style={{ fontSize: 11, color: T.amberDim }}> · ¿de esta transacción?</span>}
+                  </span>
+                  <Select value={x.cat} onChange={(e) => cambiar(x, { cat: e.target.value, marcado: true })} style={{ width: 200, fontSize: 12 }}>
+                    <option value="">— Elige el tipo —</option>
+                    {CATS_RECONOCER.map((c) => <option key={c.value} value={c.value}>{c.label}</option>)}
+                  </Select>
+                  {x.f.url && <a href={x.f.url} target="_blank" rel="noreferrer" style={{ color: T.accent }}>↗</a>}
+                </div>
+              ))}
+            </div>
+          )}
+          {deOtras.length > 0 && (
+            <div>
+              <div style={{ fontWeight: 600, color: T.textFaint, marginBottom: 4 }}>De otras transacciones de la carpeta ({deOtras.length})</div>
+              {deOtras.map((x) => (
+                <div key={x.f.id} style={{ display: "flex", gap: 10, alignItems: "center", padding: "3px 0", color: T.textFaint }}>
+                  <span style={{ flex: 1 }}>{x.f.nombre}</span><span>{x.otraFolio}</span>
+                  <button type="button" onClick={() => cambiar(x, { pertenece: "duda", marcado: true })}
+                    style={{ border: "none", background: "transparent", color: T.accent, cursor: "pointer", fontSize: 12 }}>es de esta</button>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+        <div style={{ padding: "12px 18px", borderTop: `1px solid ${T.border}`, display: "flex", gap: 10, justifyContent: "flex-end" }}>
+          <Button variant="ghost" onClick={alCerrar}>{filas ? "Cerrar" : "Cancelar"}</Button>
+          {pendientes.length > 0 && <Button onClick={confirmar} disabled={trabajando || !listos.length}>{trabajando ? "Registrando…" : `Registrar ${listos.length || ""}`}</Button>}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 /* v3.66.0 — Ligar a mano una carpeta del explorador con una transacción.
    Propone primero las del mismo día (DDMMAA de la ruta) y proveedor (número SAE). */
 function LigarCarpetaModal({ unidad, carpeta, ruta, transacciones, proveedores, alCerrar, alLigar }) {
@@ -771,7 +1006,7 @@ function LigarCarpetaModal({ unidad, carpeta, ruta, transacciones, proveedores, 
     setTrabajando(true); setError("");
     try {
       await invocarDrive({ accion: "ligar", transaccion_id: elegida, carpeta: carpeta.id, copiar });
-      alLigar?.();
+      alLigar?.(base.find((x) => x.t.id === elegida)?.t || { id: elegida });
     } catch (e) { setError(e.message || String(e)); setTrabajando(false); }
   };
   const elegidaTx = base.find((x) => x.t.id === elegida)?.t;
@@ -879,6 +1114,7 @@ function ArbolDrive({ unidad, transacciones = [], proveedores = [], onCrearTrans
   const [marcado, setMarcado] = useState(null);    // archivo resaltado al llegar desde la búsqueda
   const [ligarCarpeta, setLigarCarpeta] = useState(null); // { carpeta, ruta, recargar }
   const [crearDesde, setCrearDesde] = useState(null);     // { carpeta, ruta, recargar }
+  const [reconocerTx, setReconocerTx] = useState(null);   // v3.81.0: transacción cuya carpeta se acaba de ligar
   const actual = ruta.length ? ruta[ruta.length - 1].id : "raiz";
   /* v3.72.0: ancho del panel izquierdo, ajustable arrastrando el separador; se recuerda en este navegador. */
   const marcoRef = useRef(null);
@@ -1244,20 +1480,23 @@ function ArbolDrive({ unidad, transacciones = [], proveedores = [], onCrearTrans
             if (!window.confirm(`¿Ligar la carpeta "${crearDesde.carpeta.nombre}" a ${t.folio_transaccion || "esa transacción"} en lugar de crear una nueva?`)) return;
             const k = crearDesde.recargar;
             invocarDrive({ accion: "ligar", transaccion_id: t.id, carpeta: crearDesde.carpeta.id, copiar: false })
-              .then(() => { setCrearDesde(null); cargar(k); if (k !== actual) cargar(actual); })
+              .then(() => { setCrearDesde(null); cargar(k); if (k !== actual) cargar(actual); setReconocerTx(t); })
               .catch((e) => alert(e.message || String(e)));
           }}
           onCrear={(seed, carpeta) => {
             const k = crearDesde.recargar;
             setCrearDesde(null);
-            onCrearTransaccion(seed, carpeta, () => { cargar(k); if (k !== actual) cargar(actual); });
+            onCrearTransaccion(seed, carpeta, (tx) => { cargar(k); if (k !== actual) cargar(actual); if (tx?.id) setReconocerTx(tx); });
           }} />
       )}
       {ligarCarpeta && (
         <LigarCarpetaModal unidad={unidad} carpeta={ligarCarpeta.carpeta} ruta={ligarCarpeta.ruta}
           transacciones={transacciones} proveedores={proveedores}
           alCerrar={() => setLigarCarpeta(null)}
-          alLigar={() => { const k = ligarCarpeta.recargar; setLigarCarpeta(null); cargar(k); if (k !== actual) cargar(actual); }} />
+          alLigar={(tx) => { const k = ligarCarpeta.recargar; setLigarCarpeta(null); cargar(k); if (k !== actual) cargar(actual); if (tx?.id) setReconocerTx(tx); }} />
+      )}
+      {reconocerTx && (
+        <ReconocerArchivosModal unidad={unidad} tx={reconocerTx} alCerrar={() => setReconocerTx(null)} />
       )}
       <div style={{ fontSize: 11.5, color: T.textFaint, marginTop: 6 }}>
         Clic en una carpeta para ver su contenido; la flecha solo abre o cierra la rama. El punto azul y las etiquetas azules marcan carpetas ligadas a una transacción.

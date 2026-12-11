@@ -402,8 +402,9 @@ const uid = () => {
 // MINOR = feature nueva, PATCH = fix/ajuste menor. Se muestra en el header de
 // la app y debe ir en el nombre del archivo que se comparte (App-v1.5.0.jsx).
 // ----------------------------------------------------------------------
-const APP_VERSION = "3.80.0";
+const APP_VERSION = "3.81.0";
 const CHANGELOG = [
+  { v: "3.81.0", desc: "Carpetas en Drive: al ligar una carpeta a mano (desde la transacción, el explorador o Crear desde carpeta), la app reconoce los archivos que ya tiene y los registra como adjuntos sin copiarlos; lo dudoso se confirma. Botón Reconocer archivos en la transacción. Quitar un adjunto reconocido no lo borra de Drive." },
   { v: "3.80.0", desc: "Transacciones: el ícono 📁 de carpeta ligada en Drive va junto al ID de la transacción (como el 🔁 de las mensuales), no en la columna Adjuntos." },
   { v: "3.79.0", desc: "Transacciones: en la columna Adjuntos, un ícono 📁 indica que la transacción ya tiene carpeta ligada en Drive; al pasar el cursor muestra la ruta y con clic abre la carpeta." },
   { v: "3.78.0", desc: "Adjuntos de la SMI en la transacción: cada archivo (menos el PDF de la solicitud) se puede pasar a la transacción eligiendo su tipo (Factura PDF/XML, Cotización…); queda como adjunto de la transacción y cuenta en sus marcas." },
@@ -14581,7 +14582,7 @@ function TransaccionesTab({ unidad, unidades, partidas, partidasApi, transaccion
         if (carpetaPend?.id) {
           try {
             await invocarDrive({ accion: "ligar", transaccion_id: creada.id, carpeta: carpetaPend.id, copiar: false });
-            carpetaPend.alLigar?.();
+            carpetaPend.alLigar?.({ ...rest, ...creada, id: creada.id });
           } catch (eLiga) {
             alert(`La transacción se creó, pero no se pudo ligar la carpeta "${carpetaPend.nombre}": ${eLiga.message || eLiga}\n\nLígala desde el detalle de la transacción o desde Carpetas en Drive.`);
           }
@@ -21294,6 +21295,13 @@ async function subirAdjunto({ archivo, entidad, entidadId, categoria, unidad, ca
    objeto que borrar: solo se retira la referencia, y el archivo se queda allá.
    Borrarlo de Drive desde aquí sería destruir el expediente. */
 async function borrarAdjunto(r) {
+  /* v3.81.0: un adjunto reconocido en la carpeta ligada solo se desvincula: el archivo es de
+     la carpeta (lo subió otra persona) y no debe ir a la papelera de Drive. */
+  if (r.vinculado_drive) {
+    const { error } = await supabase.from("adjuntos").delete().eq("id", r.id);
+    if (error) throw error;
+    return;
+  }
   /* Si ya está en Drive, la app no puede borrarlo allá: solo el script tiene
      credenciales de Drive. Se marca por_borrar y el script lo manda a la
      papelera en su siguiente corrida; hasta entonces no se muestra ni se
@@ -21536,6 +21544,12 @@ function AdjuntosPanel({ entidad, entidadId, unidad, carpeta, onCambio, solicitu
     if (e) setError(e.message); else setFilas(data || []);
   };
   useEffect(() => { cargar(); }, [entidad, entidadId]);
+  /* v3.81.0: al reconocer archivos de la carpeta ligada, la lista se refresca sola. */
+  useEffect(() => {
+    const f = (e) => { if (!e.detail?.transaccionId || e.detail.transaccionId === entidadId) { cargar(); onCambio?.(); } };
+    window.addEventListener("adjuntos-cambiaron", f);
+    return () => window.removeEventListener("adjuntos-cambiaron", f);
+  }, [entidad, entidadId]);
   /* v3.77.0: los archivos que llegaron con la SMI (formulario de solicitudes) se ven también
      en la transacción que nació de ella. Viven en la SMI: aquí solo se abren, no se duplican. */
   const [deSmi, setDeSmi] = useState([]);
@@ -21608,7 +21622,9 @@ function AdjuntosPanel({ entidad, entidadId, unidad, carpeta, onCambio, solicitu
   };
 
   const eliminar = async (r) => {
-    if (!confirm(r.drive_file_id
+    if (!confirm(r.vinculado_drive
+      ? `¿Quitar "${r.nombre}" de los adjuntos?\n\nSolo deja de contar en la transacción: el archivo sigue en su carpeta de Drive.`
+      : r.drive_file_id
       ? `¿Quitar "${r.nombre}"?\n\nYa está en Drive: se mandará a la papelera de Drive en la siguiente corrida del proceso (se puede recuperar durante 30 días).`
       : `¿Quitar "${r.nombre}"?`)) return;
     try { await borrarAdjunto(r); await cargar(); onCambio?.(); }

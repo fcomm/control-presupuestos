@@ -402,8 +402,9 @@ const uid = () => {
 // MINOR = feature nueva, PATCH = fix/ajuste menor. Se muestra en el header de
 // la app y debe ir en el nombre del archivo que se comparte (App-v1.5.0.jsx).
 // ----------------------------------------------------------------------
-const APP_VERSION = "3.77.0";
+const APP_VERSION = "3.78.0";
 const CHANGELOG = [
+  { v: "3.78.0", desc: "Adjuntos de la SMI en la transacción: cada archivo (menos el PDF de la solicitud) se puede pasar a la transacción eligiendo su tipo (Factura PDF/XML, Cotización…); queda como adjunto de la transacción y cuenta en sus marcas." },
   { v: "3.77.0", desc: "Transacciones que vienen de una SMI: en Adjuntos se ven también los archivos que llegaron con la solicitud (sección De la solicitud …), para abrirlos sin duplicarlos." },
   { v: "3.76.0", desc: "Adjuntos de transacciones y facturas: un solo botón (o arrastrar y soltar) para uno o varios archivos. La app clasifica cada uno por su contenido (XML de CFDI o de pago, factura, comprobante bancario, complemento, cotización, compra/solicitud) o por su nombre; lo que no reconoce queda en Por clasificar para que el usuario elija." },
   { v: "3.75.0", desc: "Carpetas en Drive: la app ya no crea una subcarpeta con el concepto; la carpeta de la transacción es la del proveedor y varias transacciones del mismo proveedor y día quedan juntas." },
@@ -21519,6 +21520,20 @@ function AdjuntosPanel({ entidad, entidadId, unidad, carpeta, onCambio, solicitu
   /* v3.77.0: los archivos que llegaron con la SMI (formulario de solicitudes) se ven también
      en la transacción que nació de ella. Viven en la SMI: aquí solo se abren, no se duplican. */
   const [deSmi, setDeSmi] = useState([]);
+  const [verSmi, setVerSmi] = useState(0);
+  /* v3.78.0: un archivo de la SMI se puede pasar a la transacción con su tipo (p. ej. la factura
+     que llegó como "Cotización o factura"). Se mueve, no se copia: deja de verse en la SMI y ya
+     cuenta en las marcas de Adjuntos de la transacción. El archivo en Drive no cambia. */
+  const pasarATransaccion = async (r, cat) => {
+    if (!cat) return;
+    const etq = etiquetaCategoria(cat, entidad);
+    if (!confirm(`¿Pasar "${r.nombre}" a la transacción como ${etq}?\n\nDeja de verse en la solicitud ${solicitud?.folio || ""} y queda como adjunto de la transacción.`)) return;
+    const { error: e } = await supabase.from("adjuntos").update({ entidad, entidad_id: entidadId, categoria: cat }).eq("id", r.id);
+    if (e) { setError(e.message); return; }
+    setVerSmi((v) => v + 1);
+    await cargar();
+    onCambio?.();
+  };
   useEffect(() => {
     if (!solicitud?.id) { setDeSmi([]); return; }
     let vivo = true;
@@ -21529,7 +21544,7 @@ function AdjuntosPanel({ entidad, entidadId, unidad, carpeta, onCambio, solicitu
       if (vivo) setDeSmi(rs.flatMap((r) => r.data || []).sort((a, b) => String(a.subido_en).localeCompare(String(b.subido_en))));
     })();
     return () => { vivo = false; };
-  }, [solicitud?.id, solicitud?.conceptoId]);
+  }, [solicitud?.id, solicitud?.conceptoId, verSmi]);
   /* La lista se refresca sola (v3.13.2): cada 30 s mientras está a la vista
      y al volver a la ventana. Así "En tránsito" pasa a "En Drive" sin cerrar
      y abrir, y un REG regenerado aparece en lugar del anterior. */
@@ -21717,7 +21732,7 @@ function AdjuntosPanel({ entidad, entidadId, unidad, carpeta, onCambio, solicitu
       {deSmi.length > 0 && (
         <div style={{ marginTop: 16 }}>
           <div style={{ fontSize: 12.5, fontWeight: 600, color: T.text, marginBottom: 6 }}>
-            De la solicitud {solicitud?.folio || "SMI"} <span style={{ fontWeight: 400, color: T.textFaint }}>· llegaron con la SMI; se administran desde Solicitudes</span>
+            De la solicitud {solicitud?.folio || "SMI"} <span style={{ fontWeight: 400, color: T.textFaint }}>· llegaron con la SMI. Para que cuenten en la transacción, pásalos con su tipo.</span>
           </div>
           <div style={{ display: "flex", flexDirection: "column", gap: 1, background: T.border, border: `1px solid ${T.border}`, borderRadius: 6, overflow: "hidden" }}>
             {deSmi.map((r) => (
@@ -21728,6 +21743,13 @@ function AdjuntosPanel({ entidad, entidadId, unidad, carpeta, onCambio, solicitu
                     {[etiquetaCategoria(r.categoria, "solicitud"), pesoLegible(r.tamano), formatFechaHora(r.subido_en)].filter(Boolean).join("  ·  ")}
                   </div>
                 </div>
+                {esTransaccion && r.categoria !== "smi" && (
+                  <Select value="" onChange={(e) => pasarATransaccion(r, e.target.value)} style={{ width: 210, fontSize: 12 }}
+                    title="Pasa este archivo a la transacción con el tipo que elijas">
+                    <option value="">Pasar a la transacción como…</option>
+                    {categorias.map((c) => <option key={c.value} value={c.value}>{c.label}</option>)}
+                  </Select>
+                )}
                 <Pill>{r.estado === "en_drive" ? "En Drive" : r.estado === "en_transito" ? "En tránsito" : r.estado}</Pill>
                 <Button type="button" variant="ghost" onClick={() => { setError(""); abrirAdjunto(r).catch((e) => setError(e.message || String(e))); }} style={{ padding: "4px 10px" }}>Abrir</Button>
               </div>

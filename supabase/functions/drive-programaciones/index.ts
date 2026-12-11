@@ -1,6 +1,7 @@
 // drive-programaciones: crea y llena en Google Drive la carpeta de una
 // transacción dentro de "Programaciones de Pago <compañía>":
-//   raíz / [AAAA desde 2027] / MM - MES / Pagos <CIA> DDMMAA / Región / 00000-PROVEEDOR / Concepto
+//   raíz / [AAAA desde 2027] / MM - MES / Pagos <CIA> DDMMAA / Región / 00000-PROVEEDOR
+// (v3.75.0: sin subcarpeta por concepto; las transacciones del mismo proveedor y día comparten carpeta)
 // y copia ahí sus archivos (factura, XML, soportes, cotización, comprobante y
 // los de su Solicitud). También liga una carpeta que alguien creó a mano.
 //
@@ -157,7 +158,6 @@ async function rutaEsperada(sb: ReturnType<typeof createClient>, tx: Tx, unidad:
     if (!sae) faltan.push(`ID SAE del proveedor ${provNombre || ""}`.trim());
   }
   const concepto = limpiarNombre(tx.concepto_detallado || "");
-  if (!concepto) faltan.push("concepto");
   if (faltan.length) return { faltan };
   const [a, m, d] = String(tx.dia).slice(0, 10).split("-");
   const dia6 = `${d}${m}${a.slice(2)}`;
@@ -227,20 +227,11 @@ async function asegurarCarpetaTx(sb: ReturnType<typeof createClient>, txId: stri
   const r = await rutaEsperada(sb, tx, unidad);
   if (r.faltan.length) throw new Falla(`No se puede crear la carpeta: falta ${r.faltan.join(", ")}.`);
   const res = await resolverRuta(unidad, raiz, r as Ruta, true);
-  const padre = res!.id;
-  // La de la transacción: si ya hay una con ese concepto y nadie la tiene ligada
-  // (p. ej. la creó un compañero a mano), se usa esa; si está ligada a otra, "(2)", "(3)"…
-  const existentes = await hijas(unidad, padre);
-  const { data: ligadas } = await sb.from("drive_prog_carpetas").select("carpeta_id").in("carpeta_id", existentes.map((e) => e.id).concat(["-"]));
-  const ocupadas = new Set((ligadas || []).map((x: { carpeta_id: string }) => x.carpeta_id));
-  let nombre = r.concepto!, n = 1, carpeta = null as null | { id: string; webViewLink?: string };
-  while (true) {
-    const e = existentes.find((x) => x.name === nombre);
-    if (!e) { carpeta = await crearCarpeta(unidad, padre, nombre); break; }
-    if (!ocupadas.has(e.id)) { carpeta = e; break; }
-    n += 1; nombre = `${r.concepto} (${n})`;
-  }
-  const ruta = [...res!.nombres, nombre].join(" / ");
+  /* v3.75.0: la carpeta de la transacción es la del proveedor (ya no se crea una subcarpeta con
+     el concepto). Varias transacciones del mismo proveedor y día quedan juntas en ella. */
+  const pm = await meta(unidad, res!.id);
+  const carpeta = { id: res!.id as string, webViewLink: pm.webViewLink as string | undefined };
+  const ruta = res!.nombres.join(" / ");
   const { error } = await sb.from("drive_prog_carpetas").upsert({
     transaccion_id: tx.id, unidad, carpeta_id: carpeta!.id,
     carpeta_url: carpeta!.webViewLink || `https://drive.google.com/drive/folders/${carpeta!.id}`, ruta, origen: "app",
@@ -346,7 +337,9 @@ async function candidatas(sb: ReturnType<typeof createClient>, txId: string) {
   const res = await resolverRuta(unidad, raiz, r as Ruta, false);
   if (!res) return { ok: true, faltan: [], ruta: r.niveles!.join(" / "), carpetas: [] };
   const padre = res.id;
-  const lista = await hijas(unidad, padre);
+  // v3.75.0: la propia carpeta del proveedor va primero (es donde se guardan ahora); luego sus subcarpetas.
+  const pm = await meta(unidad, padre);
+  const lista = [{ id: padre, name: res.nombres[res.nombres.length - 1] || pm.name, mimeType: FOLDER, webViewLink: pm.webViewLink }, ...(await hijas(unidad, padre))];
   const { data: ligadas } = await sb.from("drive_prog_carpetas").select("carpeta_id, transaccion_id").in("carpeta_id", lista.map((e) => e.id).concat(["-"]));
   const de = new Map((ligadas || []).map((x: { carpeta_id: string; transaccion_id: string }) => [x.carpeta_id, x.transaccion_id]));
   return {

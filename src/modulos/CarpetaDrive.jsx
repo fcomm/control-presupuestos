@@ -1,7 +1,7 @@
 /* v3.53.0 — Carpetas de Programaciones de Pago en Google Drive.
    La app no habla con Google directamente: llama a la función de Supabase
    "drive-programaciones", que arma la ruta
-     raíz / [AAAA desde 2027] / MM-MES / DDMMAA / Región / 00000-PROVEEDOR / Concepto
+     raíz / [AAAA desde 2027] / MM-MES / DDMMAA / Región / 00000-PROVEEDOR (v3.75.0: sin subcarpeta de concepto)
    crea lo que falte, liga la carpeta a la transacción y copia sus archivos.
    Por ahora solo las compañías con raíz configurada (OSB, piloto). */
 import { useState, useEffect, useRef } from "react";

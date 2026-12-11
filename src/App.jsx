@@ -402,8 +402,9 @@ const uid = () => {
 // MINOR = feature nueva, PATCH = fix/ajuste menor. Se muestra en el header de
 // la app y debe ir en el nombre del archivo que se comparte (App-v1.5.0.jsx).
 // ----------------------------------------------------------------------
-const APP_VERSION = "3.74.0";
+const APP_VERSION = "3.75.0";
 const CHANGELOG = [
+  { v: "3.75.0", desc: "Carpetas en Drive: la app ya no crea una subcarpeta con el concepto; la carpeta de la transacción es la del proveedor y varias transacciones del mismo proveedor y día quedan juntas." },
   { v: "3.74.0", desc: "Pagos desde PDF: si una carga se cortó a medias (p. ej. la página se recargó), la bitácora huérfana ya no deja el pago como 'Ya cargado' sin marcarlo Pagado: se detecta, se borra y el pago se vuelve a reconocer. La hoja del PDF se prepara antes de escribir nada." },
   { v: "3.73.0", desc: "Pagos desde PDF: lee también el 'Detalle de operación' del Historial de BancaNet (p. ej. Pago de Servicios). Como no trae beneficiario, se toma del nombre del archivo; estatus Aplicado cuenta como pago hecho." },
   { v: "3.72.0", desc: "Carpetas en Drive: el separador entre el panel de carpetas y el de contenido se puede arrastrar para cambiar el ancho (se recuerda en el navegador; doble clic lo regresa al ancho normal)." },

@@ -402,8 +402,9 @@ const uid = () => {
 // MINOR = feature nueva, PATCH = fix/ajuste menor. Se muestra en el header de
 // la app y debe ir en el nombre del archivo que se comparte (App-v1.5.0.jsx).
 // ----------------------------------------------------------------------
-const APP_VERSION = "3.72.0";
+const APP_VERSION = "3.73.0";
 const CHANGELOG = [
+  { v: "3.73.0", desc: "Pagos desde PDF: lee también el 'Detalle de operación' del Historial de BancaNet (p. ej. Pago de Servicios). Como no trae beneficiario, se toma del nombre del archivo; estatus Aplicado cuenta como pago hecho." },
   { v: "3.72.0", desc: "Carpetas en Drive: el separador entre el panel de carpetas y el de contenido se puede arrastrar para cambiar el ancho (se recuerda en el navegador; doble clic lo regresa al ancho normal)." },
   { v: "3.71.0", desc: "Carpetas en Drive: una carpeta puede guardar varias transacciones (p. ej. 4 compras del mismo proveedor y día). Etiqueta con el número de transacciones, botones Crear otra / Ligar otra, y en Crear desde carpeta se marcan los PDF de compra que ya tienen transacción." },
   { v: "3.70.0", desc: "Escanear y ligar: escanea solo la carpeta abierta en el explorador (año, mes, día, región o proveedor; en la raíz, todo). El botón dice qué se va a escanear." },
@@ -10763,6 +10764,23 @@ function pagosDePaginaCP(toks) {
       fecha: fechaDmaCP(valorCP(toks, "Fecha valor")) || fechaOp }];
   }
 
+  /* v3.73.0: "Detalle de operación" (consulta del Historial de BancaNet, p. ej. un Pago de
+     Servicios): no trae beneficiario ni cuenta destino; el beneficiario se toma del nombre
+     del archivo al leerlo (ver leerComprobantesPDF). Las etiquetas se leen por posición:
+     son genéricas ("Cuenta", "Nombre", "Fecha") y no deben afectar a los otros formatos. */
+  if (toks.some((t) => /^Detalle de operaci[oó]n$/i.test(t))) {
+    const tras = (re) => { const i = toks.findIndex((t) => re.test(sinAcentosCP(t))); return i >= 0 ? toks[i + 1] || null : null; };
+    const importeOp = importeCP(tras(/^Importe$/i));
+    if (!importeOp) return [];
+    const est = String(tras(/^Estatus$/i) || "").replace(/^Aplicado$/i, "Aplicada").replace(/^Aceptado$/i, "Aceptada");
+    return [{ ...base, razon_social: tras(/^Razon Social$/i) || base.razon_social, formato: "operacion", estatus: est || null,
+      autorizacion: (String(tras(/^Numero de Autorizacion$/i) || "").match(/\d+/) || [])[0] || null,
+      importe: importeOp, moneda: monedaCP(tras(/^Moneda$/i)),
+      cuenta_destino: null, banco_destino: null, beneficiario: null,
+      concepto: tras(/^Nombre de la operacion$/i), referencia: null,
+      fecha: fechaDmaCP(tras(/^Fecha de solicitud$/i)) || fechaOp }];
+  }
+
   if (!toks.some((t) => /^Detalle de Pago$/i.test(t))) return [];
   const impTxt = valorCP(toks, "Importe");
   const importe = importeCP((impTxt || "").split(" ")[0]);
@@ -10941,6 +10959,13 @@ async function leerComprobantesPDF(archivo) {
     const toks = contenido.items.map((i) => String(i.str || "").replace(/\s+/g, " ").trim()).filter(Boolean);
     for (const p of pagosDePaginaCP(toks)) {
       if (!p.fecha) p.fecha = fechaPrev;
+      // "Detalle de operación" no dice a quién se pagó: se toma del nombre del archivo
+      // ("RADIOMOVIL_DIPSA_SA_DE_17_010.20.pdf" → "RADIOMOVIL DIPSA SA DE").
+      if (!p.beneficiario && p.formato === "operacion") {
+        const n = String(archivo.name || "").replace(/\.pdf$/i, "").replace(/[_]+/g, " ")
+          .replace(/\s*\d[\d ,]*\.\d{2}\s*$/, "").replace(/\s+/g, " ").trim();
+        if (/[A-Za-z]{3}/.test(n)) p.beneficiario = n;
+      }
       if (!p.importe) continue;
       pagos.push({ ...p, archivo: archivo.name, pagina: n, paginas: doc.numPages });
     }

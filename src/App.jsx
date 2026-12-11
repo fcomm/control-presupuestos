@@ -402,8 +402,9 @@ const uid = () => {
 // MINOR = feature nueva, PATCH = fix/ajuste menor. Se muestra en el header de
 // la app y debe ir en el nombre del archivo que se comparte (App-v1.5.0.jsx).
 // ----------------------------------------------------------------------
-const APP_VERSION = "3.78.0";
+const APP_VERSION = "3.79.0";
 const CHANGELOG = [
+  { v: "3.79.0", desc: "Transacciones: en la columna Adjuntos, un ícono 📁 indica que la transacción ya tiene carpeta ligada en Drive; al pasar el cursor muestra la ruta y con clic abre la carpeta." },
   { v: "3.78.0", desc: "Adjuntos de la SMI en la transacción: cada archivo (menos el PDF de la solicitud) se puede pasar a la transacción eligiendo su tipo (Factura PDF/XML, Cotización…); queda como adjunto de la transacción y cuenta en sus marcas." },
   { v: "3.77.0", desc: "Transacciones que vienen de una SMI: en Adjuntos se ven también los archivos que llegaron con la solicitud (sección De la solicitud …), para abrirlos sin duplicarlos." },
   { v: "3.76.0", desc: "Adjuntos de transacciones y facturas: un solo botón (o arrastrar y soltar) para uno o varios archivos. La app clasifica cada uno por su contenido (XML de CFDI o de pago, factura, comprobante bancario, complemento, cotización, compra/solicitud) o por su nombre; lo que no reconoce queda en Por clasificar para que el usuario elija." },
@@ -13335,7 +13336,18 @@ function TransaccionesTab({ unidad, unidades, partidas, partidasApi, transaccion
     }
     setErrorResumenAdj("");
     setResumenAdj(mapa);
+    /* v3.79.0: qué transacciones ya tienen carpeta en Drive ligada (para el ícono 📁). */
+    const carp = new Map();
+    for (let desde = 0; ; desde += 1000) {
+      const { data, error } = await supabase.from("drive_prog_carpetas")
+        .select("transaccion_id, carpeta_url, ruta").order("transaccion_id").range(desde, desde + 999);
+      if (error) break;
+      (data || []).forEach((r) => carp.set(r.transaccion_id, r));
+      if (!data || data.length < 1000) break;
+    }
+    setCarpetasDrive(carp);
   };
+  const [carpetasDrive, setCarpetasDrive] = useState(new Map());
   useEffect(() => {
     const t = setTimeout(cargarResumenAdj, 800);
     return () => clearTimeout(t);
@@ -13892,6 +13904,14 @@ function TransaccionesTab({ unidad, unidades, partidas, partidasApi, transaccion
             })}
             {a?.otros > 0 && <Pill tone="dim">+{a.otros}</Pill>}
             {t.solicitud_id && <Pill tone="accent">SMI</Pill>}
+            {carpetasDrive.get(t.id) && (
+              <a href={carpetasDrive.get(t.id).carpeta_url} target="_blank" rel="noreferrer"
+                onClick={(e) => e.stopPropagation()}
+                title={`Carpeta en Drive ligada:\n${carpetasDrive.get(t.id).ruta || ""}\n(clic para abrirla)`}
+                style={{ textDecoration: "none" }}>
+                <Pill tone="teal">📁</Pill>
+              </a>
+            )}
           </span>
         );
       },

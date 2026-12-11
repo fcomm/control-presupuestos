@@ -402,8 +402,9 @@ const uid = () => {
 // MINOR = feature nueva, PATCH = fix/ajuste menor. Se muestra en el header de
 // la app y debe ir en el nombre del archivo que se comparte (App-v1.5.0.jsx).
 // ----------------------------------------------------------------------
-const APP_VERSION = "3.81.0";
+const APP_VERSION = "3.81.1";
 const CHANGELOG = [
+  { v: "3.81.1", desc: "Reconocer archivos de la carpeta: corrige el error 'null value in column id' al registrar los adjuntos." },
   { v: "3.81.0", desc: "Carpetas en Drive: al ligar una carpeta a mano (desde la transacción, el explorador o Crear desde carpeta), la app reconoce los archivos que ya tiene y los registra como adjuntos sin copiarlos; lo dudoso se confirma. Botón Reconocer archivos en la transacción. Quitar un adjunto reconocido no lo borra de Drive." },
   { v: "3.80.0", desc: "Transacciones: el ícono 📁 de carpeta ligada en Drive va junto al ID de la transacción (como el 🔁 de las mensuales), no en la columna Adjuntos." },
   { v: "3.79.0", desc: "Transacciones: en la columna Adjuntos, un ícono 📁 indica que la transacción ya tiene carpeta ligada en Drive; al pasar el cursor muestra la ruta y con clic abre la carpeta." },

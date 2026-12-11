@@ -788,7 +788,7 @@ export function ReconocerArchivosModal({ unidad, tx, alCerrar, alTerminar }) {
     const hechos = [];
     for (const x of lista) {
       const { error: e } = await supabase.from("adjuntos").insert({
-        entidad: "transaccion", entidad_id: tx.id, categoria: x.cat, nombre: x.f.nombre, mime: x.f.mime || null,
+        id: crypto.randomUUID(), entidad: "transaccion", entidad_id: tx.id, categoria: x.cat, nombre: x.f.nombre, mime: x.f.mime || null,
         tamano: x.f.tamano || null, drive_file_id: x.f.id, drive_link: x.f.url || null, estado: "en_drive",
         vinculado_drive: true, verificado_en: new Date().toISOString(),
       });

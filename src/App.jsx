@@ -402,8 +402,9 @@ const uid = () => {
 // MINOR = feature nueva, PATCH = fix/ajuste menor. Se muestra en el header de
 // la app y debe ir en el nombre del archivo que se comparte (App-v1.5.0.jsx).
 // ----------------------------------------------------------------------
-const APP_VERSION = "3.79.0";
+const APP_VERSION = "3.80.0";
 const CHANGELOG = [
+  { v: "3.80.0", desc: "Transacciones: el ícono 📁 de carpeta ligada en Drive va junto al ID de la transacción (como el 🔁 de las mensuales), no en la columna Adjuntos." },
   { v: "3.79.0", desc: "Transacciones: en la columna Adjuntos, un ícono 📁 indica que la transacción ya tiene carpeta ligada en Drive; al pasar el cursor muestra la ruta y con clic abre la carpeta." },
   { v: "3.78.0", desc: "Adjuntos de la SMI en la transacción: cada archivo (menos el PDF de la solicitud) se puede pasar a la transacción eligiendo su tipo (Factura PDF/XML, Cotización…); queda como adjunto de la transacción y cuenta en sus marcas." },
   { v: "3.77.0", desc: "Transacciones que vienen de una SMI: en Adjuntos se ven también los archivos que llegaron con la solicitud (sección De la solicitud …), para abrirlos sin duplicarlos." },
@@ -13715,6 +13716,12 @@ function TransaccionesTab({ unidad, unidades, partidas, partidasApi, transaccion
               {t.folio_transaccion || "—"}
             </span>
             {t.es_mensual && <span title="Mensual: se clona al cierre de mes con 🔁 Clonar mensuales">🔁</span>}
+            {carpetasDrive.get(t.id) && (
+              <a href={carpetasDrive.get(t.id).carpeta_url} target="_blank" rel="noreferrer"
+                onClick={(e) => e.stopPropagation()}
+                title={`Carpeta en Drive ligada:\n${carpetasDrive.get(t.id).ruta || ""}\n(clic para abrirla)`}
+                style={{ textDecoration: "none" }}>📁</a>
+            )}
             {ppd && (
               <button type="button" disabled={!nHijas}
                 onClick={() => togglePPD(claveColapso)}
@@ -13904,14 +13911,6 @@ function TransaccionesTab({ unidad, unidades, partidas, partidasApi, transaccion
             })}
             {a?.otros > 0 && <Pill tone="dim">+{a.otros}</Pill>}
             {t.solicitud_id && <Pill tone="accent">SMI</Pill>}
-            {carpetasDrive.get(t.id) && (
-              <a href={carpetasDrive.get(t.id).carpeta_url} target="_blank" rel="noreferrer"
-                onClick={(e) => e.stopPropagation()}
-                title={`Carpeta en Drive ligada:\n${carpetasDrive.get(t.id).ruta || ""}\n(clic para abrirla)`}
-                style={{ textDecoration: "none" }}>
-                <Pill tone="teal">📁</Pill>
-              </a>
-            )}
           </span>
         );
       },

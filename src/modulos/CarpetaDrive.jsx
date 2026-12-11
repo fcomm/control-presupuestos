@@ -880,6 +880,32 @@ function ArbolDrive({ unidad, transacciones = [], proveedores = [], onCrearTrans
   const [ligarCarpeta, setLigarCarpeta] = useState(null); // { carpeta, ruta, recargar }
   const [crearDesde, setCrearDesde] = useState(null);     // { carpeta, ruta, recargar }
   const actual = ruta.length ? ruta[ruta.length - 1].id : "raiz";
+  /* v3.72.0: ancho del panel izquierdo, ajustable arrastrando el separador; se recuerda en este navegador. */
+  const marcoRef = useRef(null);
+  const [anchoIzq, setAnchoIzq] = useState(() => { try { return Number(localStorage.getItem("drive-explorador-ancho")) || 280; } catch { return 280; } });
+  const [redimensionando, setRedimensionando] = useState(false);
+  const guardarAncho = (w) => { setAnchoIzq(w); try { localStorage.setItem("drive-explorador-ancho", String(Math.round(w))); } catch { /* */ } };
+  const empezarArrastre = (e) => {
+    e.preventDefault();
+    const marco = marcoRef.current?.getBoundingClientRect();
+    if (!marco) return;
+    setRedimensionando(true);
+    const mover = (ev) => {
+      const max = Math.max(200, marco.width - 320);
+      setAnchoIzq(Math.min(max, Math.max(180, ev.clientX - marco.left)));
+    };
+    const soltar = (ev) => {
+      window.removeEventListener("pointermove", mover);
+      window.removeEventListener("pointerup", soltar);
+      setRedimensionando(false);
+      const max = Math.max(200, marco.width - 320);
+      guardarAncho(Math.min(max, Math.max(180, ev.clientX - marco.left)));
+      document.body.style.userSelect = "";
+    };
+    document.body.style.userSelect = "none";
+    window.addEventListener("pointermove", mover);
+    window.addEventListener("pointerup", soltar);
+  };
   useEffect(() => { onCambioCarpeta?.(ruta); }, [ruta]);
 
   const cargar = async (id) => {
@@ -1112,15 +1138,25 @@ function ArbolDrive({ unidad, transacciones = [], proveedores = [], onCrearTrans
       {r?.cargando && !r?.items && <div style={{ fontSize: 13, color: T.textFaint, padding: 8 }}>Leyendo Drive…</div>}
 
       {r?.items && (
-        <div style={{ display: "grid", gridTemplateColumns: "minmax(220px, 300px) minmax(0, 1fr)", border: `1px solid ${T.border}`, borderRadius: 10, overflow: "hidden", background: T.panel }}>
+        <div ref={marcoRef} style={{ display: "grid", gridTemplateColumns: `${anchoIzq}px 7px minmax(0, 1fr)`, border: `1px solid ${T.border}`, borderRadius: 10, overflow: "hidden", background: T.panel }}>
           {/* Izquierda */}
-          <div style={{ borderRight: `1px solid ${T.border}`, padding: 6, maxHeight: "68vh", overflowY: "auto" }}>
+          <div style={{ padding: 6, maxHeight: "68vh", overflowY: "auto", minWidth: 0 }}>
             <div {...zonaSoltar("raiz")} onClick={() => irA([])}
               style={{ display: "flex", alignItems: "center", gap: 6, minHeight: 32, padding: "0 8px", borderRadius: 6, cursor: "pointer", fontSize: 13.5,
                        fontWeight: 600, background: actual === "raiz" ? `${T.accent}1f` : "transparent", color: actual === "raiz" ? T.accent : T.text }}>
               📁 <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>Programaciones {unidad}</span>
             </div>
             {carpetasRaiz.map((it) => ramaIzq(it, []))}
+          </div>
+
+          {/* v3.72.0: separador que se arrastra para cambiar el ancho del panel izquierdo (doble clic: ancho normal). */}
+          <div onPointerDown={empezarArrastre} onDoubleClick={() => guardarAncho(280)}
+            title="Arrastra para cambiar el ancho · doble clic para regresarlo"
+            style={{ cursor: "col-resize", display: "flex", justifyContent: "center", touchAction: "none",
+                     background: redimensionando ? `${T.accent}22` : "transparent" }}
+            onMouseEnter={(e) => { e.currentTarget.firstChild.style.background = T.accent; }}
+            onMouseLeave={(e) => { if (!redimensionando) e.currentTarget.firstChild.style.background = T.border; }}>
+            <div style={{ width: redimensionando ? 3 : 1, height: "100%", background: redimensionando ? T.accent : T.border }} />
           </div>
 
           {/* Derecha */}

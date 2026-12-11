@@ -402,8 +402,9 @@ const uid = () => {
 // MINOR = feature nueva, PATCH = fix/ajuste menor. Se muestra en el header de
 // la app y debe ir en el nombre del archivo que se comparte (App-v1.5.0.jsx).
 // ----------------------------------------------------------------------
-const APP_VERSION = "3.73.0";
+const APP_VERSION = "3.74.0";
 const CHANGELOG = [
+  { v: "3.74.0", desc: "Pagos desde PDF: si una carga se cortó a medias (p. ej. la página se recargó), la bitácora huérfana ya no deja el pago como 'Ya cargado' sin marcarlo Pagado: se detecta, se borra y el pago se vuelve a reconocer. La hoja del PDF se prepara antes de escribir nada." },
   { v: "3.73.0", desc: "Pagos desde PDF: lee también el 'Detalle de operación' del Historial de BancaNet (p. ej. Pago de Servicios). Como no trae beneficiario, se toma del nombre del archivo; estatus Aplicado cuenta como pago hecho." },
   { v: "3.72.0", desc: "Carpetas en Drive: el separador entre el panel de carpetas y el de contenido se puede arrastrar para cambiar el ancho (se recuerda en el navegador; doble clic lo regresa al ancho normal)." },
   { v: "3.71.0", desc: "Carpetas en Drive: una carpeta puede guardar varias transacciones (p. ej. 4 compras del mismo proveedor y día). Etiqueta con el número de transacciones, botones Crear otra / Ligar otra, y en Crear desde carpeta se marcan los PDF de compra que ya tienen transacción." },
@@ -11030,6 +11031,10 @@ function ComprobantesPagoPanel({ unidad, transacciones = [], transaccionesApi, c
     const p = fila.pago;
     const marcar = t.status !== "Pagado";
     const fechaPago = p.fecha || hoyLocalISO();
+    /* v3.74.0: la hoja del PDF se prepara ANTES de escribir la bitácora. Si la herramienta de
+       PDF no carga (p. ej. justo después de publicar una versión nueva, que recarga la página),
+       no queda una bitácora huérfana que marque el pago como "Ya cargado" sin estar Pagado. */
+    const pdfHoja = await paginaComoPdfCP(bytesPorArchivo.current.get(p.archivo), p.pagina, p.paginas);
     const log = await supabase.from("comprobantes_pago").insert({
       unidad, transaccion_id: t.id, autorizacion: p.autorizacion || null, clave_rastreo: p.clave_rastreo || null,
       formato: p.formato, estatus_banco: p.estatus, importe: p.importe, moneda: monedaNorm(p.moneda), fecha: p.fecha || null,
@@ -11044,7 +11049,7 @@ function ComprobantesPagoPanel({ unidad, transacciones = [], transaccionesApi, c
     }
     let adjId = null;
     try {
-      const pdf = await paginaComoPdfCP(bytesPorArchivo.current.get(p.archivo), p.pagina, p.paginas);
+      const pdf = pdfHoja;
       const nombre = `CP ${t.folio_transaccion || t.id}${p.autorizacion ? ` AUT${p.autorizacion}` : ""}.pdf`;
       adjId = await subirAdjunto({
         archivo: new File([pdf], nombre, { type: "application/pdf" }),
@@ -11092,14 +11097,29 @@ function ComprobantesPagoPanel({ unidad, transacciones = [], transaccionesApi, c
       const auts = [...new Set(pagos.map((p) => p.autorizacion).filter(Boolean))];
       const yaCargados = new Map();
       for (let i = 0; i < auts.length; i += 200) {
-        const { data, error } = await supabase.from("comprobantes_pago").select("autorizacion,importe,fecha,transaccion_id")
+        const { data, error } = await supabase.from("comprobantes_pago").select("id,autorizacion,importe,fecha,transaccion_id,marco_pagado")
           .eq("unidad", unidad).in("autorizacion", auts.slice(i, i + 200));
         if (error) {
           if (/does not exist|no existe/i.test(error.message || ""))
             throw new Error("Falta crear la tabla de comprobantes en la base (69-comprobantes-pago.sql). Avísale al administrador.");
           throw error;
         }
-        (data || []).forEach((x) => yaCargados.set(claveCP({ ...x, importe: Number(x.importe) }), x.transaccion_id));
+        /* v3.74.0: una bitácora es huérfana si la carga se cortó a medias: se iba a marcar Pagada
+           y la transacción no lo está, o no quedó el comprobante adjunto. Esas se borran y el
+           pago se vuelve a reconocer, en vez de quedar como "Ya cargado" para siempre. */
+        const txIds = [...new Set((data || []).map((x) => x.transaccion_id).filter(Boolean))];
+        const conAdj = new Set();
+        if (txIds.length) {
+          const { data: adjs } = await supabase.from("adjuntos").select("entidad_id,nombre")
+            .eq("entidad", "transaccion").eq("categoria", "comprobante").in("entidad_id", txIds);
+          (adjs || []).forEach((a) => { const m = String(a.nombre || "").match(/AUT(\d+)/); if (m) conAdj.add(`${a.entidad_id}|${m[1]}`); });
+        }
+        for (const x of (data || [])) {
+          const t = transacciones.find((tt) => tt.id === x.transaccion_id);
+          const huerfana = !t || (x.marco_pagado && t.status !== "Pagado") || !conAdj.has(`${x.transaccion_id}|${x.autorizacion}`);
+          if (huerfana) { await supabase.from("comprobantes_pago").delete().eq("id", x.id); continue; }
+          yaCargados.set(claveCP({ ...x, importe: Number(x.importe) }), x.transaccion_id);
+        }
       }
       const plan = reconocerPagosCP(pagos, { unidad, transacciones, cuentas, proveedores, yaCargados });
       const resultado = [];

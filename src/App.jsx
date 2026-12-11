@@ -402,8 +402,9 @@ const uid = () => {
 // MINOR = feature nueva, PATCH = fix/ajuste menor. Se muestra en el header de
 // la app y debe ir en el nombre del archivo que se comparte (App-v1.5.0.jsx).
 // ----------------------------------------------------------------------
-const APP_VERSION = "3.76.0";
+const APP_VERSION = "3.77.0";
 const CHANGELOG = [
+  { v: "3.77.0", desc: "Transacciones que vienen de una SMI: en Adjuntos se ven también los archivos que llegaron con la solicitud (sección De la solicitud …), para abrirlos sin duplicarlos." },
   { v: "3.76.0", desc: "Adjuntos de transacciones y facturas: un solo botón (o arrastrar y soltar) para uno o varios archivos. La app clasifica cada uno por su contenido (XML de CFDI o de pago, factura, comprobante bancario, complemento, cotización, compra/solicitud) o por su nombre; lo que no reconoce queda en Por clasificar para que el usuario elija." },
   { v: "3.75.0", desc: "Carpetas en Drive: la app ya no crea una subcarpeta con el concepto; la carpeta de la transacción es la del proveedor y varias transacciones del mismo proveedor y día quedan juntas." },
   { v: "3.74.0", desc: "Pagos desde PDF: si una carga se cortó a medias (p. ej. la página se recargó), la bitácora huérfana ya no deja el pago como 'Ya cargado' sin marcarlo Pagado: se detecta, se borra y el pago se vuelve a reconocer. La hoja del PDF se prepara antes de escribir nada." },
@@ -16438,6 +16439,7 @@ function TransaccionesTab({ unidad, unidades, partidas, partidasApi, transaccion
                     unidad={t.unidad_detectada || unidad}
                     carpeta={t.id}
                     onCambio={cargarResumenAdj}
+                    solicitud={t.solicitud_id ? { id: t.solicitud_id, conceptoId: t.solicitud_concepto_id || null, folio: t.smi || "" } : null}
                   />
                 </div>
               );
@@ -21439,7 +21441,7 @@ async function clasificarAdjunto(archivo, permitidas) {
   return { cat: null, motivo: "" };
 }
 
-function AdjuntosPanel({ entidad, entidadId, unidad, carpeta, onCambio }) {
+function AdjuntosPanel({ entidad, entidadId, unidad, carpeta, onCambio, solicitud = null }) {
   // Las facturas emitidas se adjuntan igual que las transacciones: un botón por tipo.
   const esTransaccion = entidad === "transaccion" || entidad === "factura";
   const categorias = entidad === "factura" ? CATEGORIAS_ADJUNTO_FACTURA
@@ -21514,6 +21516,20 @@ function AdjuntosPanel({ entidad, entidadId, unidad, carpeta, onCambio }) {
     if (e) setError(e.message); else setFilas(data || []);
   };
   useEffect(() => { cargar(); }, [entidad, entidadId]);
+  /* v3.77.0: los archivos que llegaron con la SMI (formulario de solicitudes) se ven también
+     en la transacción que nació de ella. Viven en la SMI: aquí solo se abren, no se duplican. */
+  const [deSmi, setDeSmi] = useState([]);
+  useEffect(() => {
+    if (!solicitud?.id) { setDeSmi([]); return; }
+    let vivo = true;
+    (async () => {
+      const qs = [supabase.from("adjuntos").select("*").eq("entidad", "solicitud").eq("entidad_id", solicitud.id).neq("estado", "por_borrar")];
+      if (solicitud.conceptoId) qs.push(supabase.from("adjuntos").select("*").eq("entidad", "solicitud_concepto").eq("entidad_id", solicitud.conceptoId).neq("estado", "por_borrar"));
+      const rs = await Promise.all(qs);
+      if (vivo) setDeSmi(rs.flatMap((r) => r.data || []).sort((a, b) => String(a.subido_en).localeCompare(String(b.subido_en))));
+    })();
+    return () => { vivo = false; };
+  }, [solicitud?.id, solicitud?.conceptoId]);
   /* La lista se refresca sola (v3.13.2): cada 30 s mientras está a la vista
      y al volver a la ventana. Así "En tránsito" pasa a "En Drive" sin cerrar
      y abrir, y un REG regenerado aparece en lugar del anterior. */
@@ -21696,6 +21712,27 @@ function AdjuntosPanel({ entidad, entidadId, unidad, carpeta, onCambio }) {
         <div style={{ marginTop: 12, fontSize: 11.5, color: T.textFaint, lineHeight: 1.5 }}>
           {enTransito} archivo(s) siguen en Supabase. Pasan a Drive en la siguiente corrida del proceso,
           que se ejecuta cada 15 minutos.
+        </div>
+      )}
+      {deSmi.length > 0 && (
+        <div style={{ marginTop: 16 }}>
+          <div style={{ fontSize: 12.5, fontWeight: 600, color: T.text, marginBottom: 6 }}>
+            De la solicitud {solicitud?.folio || "SMI"} <span style={{ fontWeight: 400, color: T.textFaint }}>· llegaron con la SMI; se administran desde Solicitudes</span>
+          </div>
+          <div style={{ display: "flex", flexDirection: "column", gap: 1, background: T.border, border: `1px solid ${T.border}`, borderRadius: 6, overflow: "hidden" }}>
+            {deSmi.map((r) => (
+              <div key={r.id} style={{ display: "flex", gap: 12, alignItems: "center", background: T.panel, padding: "10px 12px" }}>
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <div style={{ fontSize: 12.5, color: T.text, wordBreak: "break-word" }}>{r.nombre}</div>
+                  <div style={{ fontSize: 11, color: T.textFaint, marginTop: 2 }}>
+                    {[etiquetaCategoria(r.categoria, "solicitud"), pesoLegible(r.tamano), formatFechaHora(r.subido_en)].filter(Boolean).join("  ·  ")}
+                  </div>
+                </div>
+                <Pill>{r.estado === "en_drive" ? "En Drive" : r.estado === "en_transito" ? "En tránsito" : r.estado}</Pill>
+                <Button type="button" variant="ghost" onClick={() => { setError(""); abrirAdjunto(r).catch((e) => setError(e.message || String(e))); }} style={{ padding: "4px 10px" }}>Abrir</Button>
+              </div>
+            ))}
+          </div>
         </div>
       )}
       {error && <div style={{ marginTop: 12, fontSize: 12, color: T.red }}>{error}</div>}

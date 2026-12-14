@@ -402,8 +402,9 @@ const uid = () => {
 // MINOR = feature nueva, PATCH = fix/ajuste menor. Se muestra en el header de
 // la app y debe ir en el nombre del archivo que se comparte (App-v1.5.0.jsx).
 // ----------------------------------------------------------------------
-const APP_VERSION = "3.87.0";
+const APP_VERSION = "3.87.1";
 const CHANGELOG = [
+  { v: "3.87.1", desc: "Completar borradores: tabla con anchos fijos y ajustables (arrastra el borde del encabezado, doble clic lo regresa), encabezado fijo al hacer scroll y la tabla se desplaza dentro del panel sin desbordarlo." },
   { v: "3.87.0", desc: "Transacciones > Importar / Exportar > Completar borradores: propone proveedor, zona, proyecto y partida para los borradores incompletos, a partir de lo registrado antes con el mismo solicitante, proveedor y area, y de las partidas del mes (proyecto, zona, categoria, concepto y la partida que suele usar el proveedor). Las propuestas seguras vienen marcadas; se revisa y se aplica en bloque. Al asignar proveedor toma su cuenta si tiene una sola en esa moneda." },
   { v: "3.86.1", desc: "Pegar desde Excel: la busqueda de proveedor reconoce tambien siglas (CFE = Comision Federal de Electricidad) y las propone para elegir." },
   { v: "3.86.0", desc: "Pegar desde Excel: el proveedor se busca por parecido en el catalogo (nombre sin SA DE CV ni acentos, palabras en comun, uno contenido en otro) y por el historial de transacciones con ese mismo nombre. Si hay uno claro se asigna solo y se avisa para revisarlo; si hay varios parecidos aparece una lista para elegir (con SAE y % de parecido) o dejarlo como texto. Al asignarlo toma tambien su cuenta." },
@@ -11490,7 +11491,41 @@ function votar(fuentes) {
     .sort((a, b) => b.score - a.score).slice(0, 4);
 }
 
+/* Anchos de columna de Completar borradores: con defaults propios, ajustables arrastrando
+   el borde del encabezado (doble clic regresa al default) y guardados en este navegador. */
+const COLS_COMPLETAR_TABLA = [
+  { key: "dia", label: "Día", w: 88 },
+  { key: "sol", label: "Solicitante / área", w: 170 },
+  { key: "texto", label: "Proveedor (texto) · concepto", w: 250 },
+  { key: "importe", label: "Importe", w: 115, derecha: true },
+  { key: "proveedor", label: "Proveedor", w: 240 },
+  { key: "zona", label: "Zona", w: 170 },
+  { key: "proyecto", label: "Proyecto", w: 190 },
+  { key: "partida", label: "Partida", w: 260 },
+];
+function useAnchosCompletar() {
+  const LLAVE = "colw-completar-borradores";
+  const [anchos, setAnchos] = useState(() => { try { return JSON.parse(localStorage.getItem(LLAVE) || "{}"); } catch { return {}; } });
+  const ancho = (c) => anchos[c.key] || c.w;
+  const guardar = (a) => { try { localStorage.setItem(LLAVE, JSON.stringify(a)); } catch { /* sin almacenamiento */ } };
+  const arrastrar = (c, e) => {
+    e.preventDefault(); e.stopPropagation();
+    const x0 = e.clientX, w0 = ancho(c);
+    const mover = (ev) => setAnchos((a) => ({ ...a, [c.key]: Math.max(60, Math.round(w0 + ev.clientX - x0)) }));
+    const soltar = () => {
+      document.removeEventListener("mousemove", mover); document.removeEventListener("mouseup", soltar);
+      document.body.style.cursor = "";
+      setAnchos((a) => { guardar(a); return a; });
+    };
+    document.body.style.cursor = "col-resize";
+    document.addEventListener("mousemove", mover); document.addEventListener("mouseup", soltar);
+  };
+  const reiniciar = (c) => setAnchos((a) => { const n = { ...a }; delete n[c.key]; guardar(n); return n; });
+  return { ancho, arrastrar, reiniciar };
+}
+
 function CompletarBorradoresPanel({ unidad, partidas = [], proveedores = [], cuentas = [], transacciones = [], transaccionesApi }) {
+  const anchosCol = useAnchosCompletar();
   const [sel, setSel] = useState({});           // `${id}|${campo}` -> { valor, marcado }
   const [aplicando, setAplicando] = useState("");
   const [aviso, setAviso] = useState(null);
@@ -11685,6 +11720,7 @@ function CompletarBorradoresPanel({ unidad, partidas = [], proveedores = [], cue
   };
 
   return (
+    <div style={{ minWidth: 0, maxWidth: "100%" }}>
     <Panel title="Completar borradores"
       subtitle="Propone proveedor, zona, proyecto y partida para los borradores a los que les falta, según lo que se ha registrado antes con el mismo solicitante, proveedor y área, y las partidas del mes. Las seguras vienen marcadas (borde verde); revisa y presiona Aplicar.">
       <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap", marginBottom: 10 }}>
@@ -11700,27 +11736,33 @@ function CompletarBorradoresPanel({ unidad, partidas = [], proveedores = [], cue
       </div>
       {aviso && <div style={{ fontSize: 12.5, marginBottom: 8, color: aviso.tono === "red" ? T.red : T.green }}>{aviso.texto}</div>}
       {!borradores.length ? <EmptyState title="Sin borradores incompletos" body={`Todos los borradores de ${unidad} tienen proveedor, zona, proyecto y partida.`} /> : (
-        <div style={{ overflowX: "auto" }}>
-          <table style={{ ...tableStyle, minWidth: 1250 }}>
+        <div style={{ overflow: "auto", maxWidth: "100%", maxHeight: "70vh", border: `1px solid ${T.borderSoft}`, borderRadius: 6 }}>
+          <table style={{ ...tableStyle, tableLayout: "fixed", width: COLS_COMPLETAR_TABLA.reduce((s, c) => s + anchosCol.ancho(c), 0) }}>
+            <colgroup>{COLS_COMPLETAR_TABLA.map((c) => <col key={c.key} style={{ width: anchosCol.ancho(c) }} />)}</colgroup>
             <thead>
               <tr>
-                <th style={thStyle}>Día</th>
-                <th style={thStyle}>Solicitante / área</th>
-                <th style={thStyle}>Proveedor (texto) · concepto</th>
-                <th style={{ ...thStyle, textAlign: "right" }}>Importe</th>
-                {CAMPOS_COMPLETAR.map((c) => <th key={c.key} style={{ ...thStyle, minWidth: 190 }}>{c.label}</th>)}
+                {COLS_COMPLETAR_TABLA.map((c) => (
+                  <th key={c.key} style={{ ...thStyle, position: "sticky", top: 0, zIndex: 1, background: T.panel,
+                    textAlign: c.derecha ? "right" : "left", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", paddingRight: 12 }}>
+                    {c.label}
+                    <span onMouseDown={(e) => anchosCol.arrastrar(c, e)} onDoubleClick={() => anchosCol.reiniciar(c)}
+                      title="Arrastra para cambiar el ancho; doble clic para regresarlo"
+                      style={{ position: "absolute", right: 0, top: 0, bottom: 0, width: 7, cursor: "col-resize",
+                        borderRight: `2px solid ${T.borderSoft}` }} />
+                  </th>
+                ))}
               </tr>
             </thead>
             <tbody>
               {visibles.map((t) => (
                 <tr key={t.id}>
-                  <td style={{ ...tdStyle, whiteSpace: "nowrap", fontSize: 12 }}>{t.dia ? fmtFecha(t.dia) : "—"}</td>
-                  <td style={{ ...tdStyle, fontSize: 12 }}>{t.solicitante || "—"}<div style={{ color: T.textFaint, fontSize: 11 }}>{t.area || ""}</div></td>
-                  <td style={{ ...tdStyle, fontSize: 12, maxWidth: 280 }}>
+                  <td style={{ ...tdStyle, whiteSpace: "nowrap", fontSize: 12, verticalAlign: "top" }}>{t.dia ? fmtFecha(t.dia) : "—"}</td>
+                  <td style={{ ...tdStyle, fontSize: 12, verticalAlign: "top", overflowWrap: "anywhere" }}>{t.solicitante || "—"}<div style={{ color: T.textFaint, fontSize: 11 }}>{t.area || ""}</div></td>
+                  <td style={{ ...tdStyle, fontSize: 12, verticalAlign: "top", overflow: "hidden" }}>
                     <b>{t.proveedor || "—"}</b>
                     <div style={{ color: T.textDim, fontSize: 11, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={t.concepto_detallado}>{t.concepto_detallado}</div>
                   </td>
-                  <td style={{ ...tdStyle, textAlign: "right", fontFamily: T.fontMono, fontSize: 12, whiteSpace: "nowrap" }}>{money(t.importe, t.moneda)}</td>
+                  <td style={{ ...tdStyle, textAlign: "right", fontFamily: T.fontMono, fontSize: 12, whiteSpace: "nowrap", verticalAlign: "top" }}>{money(t.importe, t.moneda)}</td>
                   {CAMPOS_COMPLETAR.map((c) => <td key={c.key} style={{ ...tdStyle, verticalAlign: "top" }}>{celda(t, c.key)}</td>)}
                 </tr>
               ))}
@@ -11729,6 +11771,7 @@ function CompletarBorradoresPanel({ unidad, partidas = [], proveedores = [], cue
         </div>
       )}
     </Panel>
+    </div>
   );
 }
 

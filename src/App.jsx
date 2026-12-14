@@ -402,8 +402,9 @@ const uid = () => {
 // MINOR = feature nueva, PATCH = fix/ajuste menor. Se muestra en el header de
 // la app y debe ir en el nombre del archivo que se comparte (App-v1.5.0.jsx).
 // ----------------------------------------------------------------------
-const APP_VERSION = "3.91.0";
+const APP_VERSION = "3.92.0";
 const CHANGELOG = [
+  { v: "3.92.0", desc: "Autorizacion Semanal: el Excel de Transacciones y su vista previa van subordinados a la semana elegida en Pagos de Semana (lunes a viernes, por dia de pago); se quita el rango Desde/Hasta, que no tenia efecto claro." },
   { v: "3.91.0", desc: "Cierre de sesion automatico por inactividad (30 minutos) para usuarios que no son administradores. La actividad cuenta en cualquier pestana abierta de la app; un minuto antes aparece un aviso con Seguir conectado. Si la computadora estuvo suspendida mas del limite, al volver se cierra la sesion. Los administradores no tienen limite." },
   { v: "3.90.0", desc: "Escanear y ligar: cada opcion de transaccion muestra el proveedor, y debajo de la lista se ve el proveedor (con SAE) de la transaccion elegida." },
   { v: "3.89.0", desc: "Registrar varias transacciones es mucho mas rapido: primero se asignan todos los folios seguidos (consultando el folio mas alto una sola vez por prefijo y reintentando solo si alguien mas tomo el numero) y despues se generan los REG de 3 en 3. El boton muestra el avance (Folios 12/40, REG 5/40). Aplica a Registrar, a Reportar y a Enviar a Pagos." },
@@ -14756,9 +14757,9 @@ function TransaccionesTab({ unidad, unidades, partidas, partidasApi, transaccion
   const [generandoTx, setGenerandoTx] = useState(false);
   /* v3.42.0: rango de fechas (Día de pago programado) propio del Excel de
      transacciones, además de los filtros de la pestaña General. Vacío = sin límite. */
-  const [expDesde, setExpDesde] = useSessionState("ss-exp-tx-desde", "");
-  const [expHasta, setExpHasta] = useSessionState("ss-exp-tx-hasta", "");
-  const enRangoExp = (t) => (!expDesde || String(t.dia || "") >= expDesde) && (!expHasta || (t.dia && String(t.dia) <= expHasta));
+  /* v3.92.0: el Excel de transacciones va subordinado a la semana elegida arriba
+     (lunes a viernes, por día de pago), sin rango de fechas propio. */
+  const enRangoExp = (t) => !!t.dia && String(t.dia) >= semanaOf && String(t.dia) <= finSemanaOf;
   const nExpRango = transEnriquecidas.filter(enRangoExp).length;
 
   const etiquetaCampoTx = (campo) =>
@@ -14800,7 +14801,7 @@ function TransaccionesTab({ unidad, unidades, partidas, partidasApi, transaccion
   const exportarTransacciones = async () => {
     await esperarLibrerias();
     const base = transEnriquecidas.filter(enRangoExp);
-    if (!base.length) { alert("No hay transacciones en el filtro actual y el rango de fechas elegido."); return; }
+    if (!base.length) { alert(`No hay transacciones del filtro actual en la semana del ${semanaOf} al ${finSemanaOf}.`); return; }
     const COLS = expVis.visibles;
     setGenerandoTx(true);
     try {
@@ -16274,18 +16275,11 @@ function TransaccionesTab({ unidad, unidades, partidas, partidasApi, transaccion
                 El gasto real con los datos de su partida —folio, rubro, proyecto— en columnas
                 propias. Respeta el agrupamiento de la vista, con subtotal por grupo y por moneda.
               </div>
-              {/* v3.43.1: fechas y botones en una sola fila */}
-              <div style={{ display: "flex", gap: 8, alignItems: "flex-end", flexWrap: "wrap" }}>
-                <Field label="Desde (día de pago)" style={{ width: 170 }}>
-                  <TextInput type="date" value={expDesde} onChange={(e) => setExpDesde(e.target.value)} />
-                </Field>
-                <Field label="Hasta" style={{ width: 170 }}>
-                  <TextInput type="date" value={expHasta} onChange={(e) => setExpHasta(e.target.value)} />
-                </Field>
-                {(expDesde || expHasta) && (
-                  <Button variant="ghost" onClick={() => { setExpDesde(""); setExpHasta(""); }} title="Quitar el rango de fechas">✕</Button>
-                )}
-                <div style={{ width: 8 }} />
+              <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+                <span style={{ fontSize: 12, color: T.textDim }}>
+                  Semana del <b style={{ color: T.text }}>{fmtFecha(semanaOf)}</b> al <b style={{ color: T.text }}>{fmtFecha(finSemanaOf)}</b> (la elegida arriba)
+                </span>
+                <div style={{ flex: 1 }} />
                 <ColumnVisibilityControl
                   columns={COLUMNAS_EXPORT_TX}
                   hidden={expVis.hidden} onToggle={expVis.toggle} onShowAll={expVis.showAll}
@@ -16300,11 +16294,11 @@ function TransaccionesTab({ unidad, unidades, partidas, partidasApi, transaccion
                 <div style={{ fontSize: 11.5, fontWeight: 600, color: T.textDim, marginBottom: 6 }}>
                   Vista previa · primeras {Math.min(PREVIEW_EXP_MAX, nExpRango)} de {nExpRango} transacciones
                   <span style={{ fontWeight: 400, color: T.textFaint }}>
-                    {expDesde || expHasta ? ` · ${nExpRango} de ${transEnriquecidas.length} del filtro caen en el rango` : " · sin rango de fechas"}
+                    {` · ${nExpRango} de ${transEnriquecidas.length} del filtro caen en la semana`}
                   </span>
                 </div>
                 {!previewExp.length ? (
-                  <div style={{ fontSize: 11.5, color: T.textFaint, padding: "10px 0" }}>No hay transacciones con el filtro y el rango actuales.</div>
+                  <div style={{ fontSize: 11.5, color: T.textFaint, padding: "10px 0" }}>No hay transacciones del filtro actual en esa semana.</div>
                 ) : (
                   <div style={{ overflowX: "auto", border: `1px solid ${T.borderSoft}`, borderRadius: 8, maxHeight: 420, overflowY: "auto" }}>
                     <table style={{ borderCollapse: "collapse", fontSize: 11, width: "100%", minWidth: expVis.visibles.length * 90 }}>

@@ -240,6 +240,27 @@ async function asegurarCarpetaTx(sb: ReturnType<typeof createClient>, txId: stri
   return { tx, unidad, carpeta: carpeta!, ruta, nueva: true };
 }
 
+/* v3.83.0: los archivos del expediente los sube a Drive el proceso local con su propia cuenta.
+   La cuenta de otra compañía (CTM, ISE) no puede copiarlos; entonces se bajan con la cuenta que
+   sí los ve y se suben a la carpeta con la de la compañía. */
+async function bajarConAlgunaCuenta(unidad: string, fileId: string) {
+  const cuentas = [unidad, ...["OSB", "CTM", "ISE", "CT"].filter((u) => u !== unidad)];
+  for (const u of cuentas) {
+    let tk = "";
+    try { tk = await tokenDe(u); } catch { continue; }
+    const r = await fetch(`${DRIVE}/files/${encodeURIComponent(fileId)}?alt=media&supportsAllDrives=true`, { headers: { Authorization: `Bearer ${tk}` } });
+    if (r.ok) return await r.blob();
+  }
+  return null;
+}
+async function subirBlob(unidad: string, carpetaId: string, nombre: string, blob: Blob) {
+  const fd = new FormData();
+  fd.append("metadata", new Blob([JSON.stringify({ name: nombre, parents: [carpetaId] })], { type: "application/json" }));
+  fd.append("file", blob, nombre);
+  const d = await g(unidad, `https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&supportsAllDrives=true&fields=id`, { method: "POST", body: fd });
+  return d.id as string;
+}
+
 async function sincronizar(sb: ReturnType<typeof createClient>, txId: string) {
   const { tx, unidad, carpeta, ruta, nueva } = await asegurarCarpetaTx(sb, txId);
   // Adjuntos de la transacción + los de su Solicitud (y del concepto de la Solicitud).
@@ -275,11 +296,17 @@ async function sincronizar(sb: ReturnType<typeof createClient>, txId: string) {
     try {
       let nuevoId = "";
       if (a.drive_file_id) {
-        const d = await g(unidad, `${DRIVE}/files/${encodeURIComponent(a.drive_file_id)}/copy?supportsAllDrives=true&fields=id`, {
-          method: "POST", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ name: nombre, parents: [carpeta.id] }),
-        });
-        nuevoId = d.id;
+        try {
+          const d = await g(unidad, `${DRIVE}/files/${encodeURIComponent(a.drive_file_id)}/copy?supportsAllDrives=true&fields=id`, {
+            method: "POST", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ name: nombre, parents: [carpeta.id] }),
+          });
+          nuevoId = d.id;
+        } catch (e) {
+          const blob = await bajarConAlgunaCuenta(unidad, a.drive_file_id);
+          if (!blob) throw e;
+          nuevoId = await subirBlob(unidad, carpeta.id, nombre, blob);
+        }
       } else if (a.storage_path) {
         // Todavía no pasa a Drive: se baja del almacenamiento de Supabase y se sube.
         const { data: blob, error } = await sb.storage.from("solicitudes-adjuntos").download(a.storage_path);

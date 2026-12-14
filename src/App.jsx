@@ -402,8 +402,11 @@ const uid = () => {
 // MINOR = feature nueva, PATCH = fix/ajuste menor. Se muestra en el header de
 // la app y debe ir en el nombre del archivo que se comparte (App-v1.5.0.jsx).
 // ----------------------------------------------------------------------
-const APP_VERSION = "3.81.1";
+const APP_VERSION = "3.84.0";
 const CHANGELOG = [
+  { v: "3.84.0", desc: "Pagos desde PDF: boton Pasar pendientes a Drive, que copia a la carpeta de cada transaccion los comprobantes ya cargados que no habian llegado." },
+  { v: "3.83.0", desc: "Pagos desde PDF: el comprobante reconocido se pasa en ese momento a la carpeta de Drive de la transaccion (si tiene una ligada). Sincronizar ya copia tambien los archivos que la cuenta de CTM o ISE no podia copiar (los baja con la cuenta que los ve y los sube a la carpeta)." },
+  { v: "3.82.0", desc: "Pegar desde Excel: el avance (filas, moneda, partida, dia y coincidencias elegidas) se guarda en el navegador por compania; ya no se pierde al cambiar de pestana o seccion, ni al recargar. Se borra con Vaciar o cuando se insertan todas las filas." },
   { v: "3.81.1", desc: "Reconocer archivos de la carpeta: corrige el error 'null value in column id' al registrar los adjuntos." },
   { v: "3.81.0", desc: "Carpetas en Drive: al ligar una carpeta a mano (desde la transacción, el explorador o Crear desde carpeta), la app reconoce los archivos que ya tiene y los registra como adjuntos sin copiarlos; lo dudoso se confirma. Botón Reconocer archivos en la transacción. Quitar un adjunto reconocido no lo borra de Drive." },
   { v: "3.80.0", desc: "Transacciones: el ícono 📁 de carpeta ligada en Drive va junto al ID de la transacción (como el 🔁 de las mensuales), no en la columna Adjuntos." },
@@ -11084,6 +11087,50 @@ function ComprobantesPagoPanel({ unidad, transacciones = [], transaccionesApi, c
     }
   };
 
+  /* v3.83.0: el comprobante se pasa también a la carpeta de Drive de la transacción
+     (Programaciones de Pago), si ya tiene una ligada. Devuelve un texto para el aviso. */
+  const pasarADrive = async (txIds) => {
+    const ids = [...new Set(txIds.filter(Boolean))];
+    if (!ids.length) return "";
+    const { data: ligas } = await supabase.from("drive_prog_carpetas").select("transaccion_id").in("transaccion_id", ids);
+    const conCarpeta = (ligas || []).map((x) => x.transaccion_id);
+    let ok = 0; const fallas = [];
+    for (const [k, id] of conCarpeta.entries()) {
+      setTrabajando(`Pasando a la carpeta de Drive ${k + 1} de ${conCarpeta.length}…`);
+      const folio = transPorId(id)?.folio_transaccion || "";
+      try {
+        const r = await invocarDrive({ accion: "sincronizar", transaccion_id: id });
+        if (r?.errores?.length) fallas.push(`${folio}: ${r.errores[0]}`); else ok++;
+      } catch (e) { fallas.push(`${folio}: ${e.message || e}`); }
+    }
+    const sin = ids.length - conCarpeta.length;
+    return (conCarpeta.length ? ` Carpeta de Drive: ${ok} actualizada(s)` : "")
+      + (fallas.length ? `, ${fallas.length} con problema (${fallas.slice(0, 3).join("; ")}${fallas.length > 3 ? "…" : ""})` : "")
+      + (conCarpeta.length ? "." : "")
+      + (sin ? ` ${sin} sin carpeta ligada: se pasa cuando le crees o ligues la suya.` : "");
+  };
+
+  /* Comprobantes ya cargados (de esta compañía) que no llegaron a la carpeta de Drive. */
+  const pendientesADrive = async () => {
+    setAviso(null); setTrabajando("Buscando comprobantes pendientes…");
+    try {
+      const { data, error } = await supabase.from("comprobantes_pago").select("transaccion_id, adjunto_id").eq("unidad", unidad).not("adjunto_id", "is", null);
+      if (error) throw error;
+      const adjIds = (data || []).map((x) => x.adjunto_id);
+      const copiados = new Set();
+      for (let i = 0; i < adjIds.length; i += 200) {
+        const { data: c } = await supabase.from("drive_prog_archivos").select("adjunto_id").in("adjunto_id", adjIds.slice(i, i + 200));
+        (c || []).forEach((x) => copiados.add(x.adjunto_id));
+      }
+      const txIds = (data || []).filter((x) => !copiados.has(x.adjunto_id)).map((x) => x.transaccion_id);
+      if (!txIds.length) { setAviso({ tono: "teal", texto: "Todos los comprobantes cargados ya están en su carpeta de Drive." }); return; }
+      const txt = await pasarADrive(txIds);
+      setAviso({ tono: /problema/.test(txt) ? "red" : "teal", texto: `Comprobantes pendientes:${txt}` });
+    } catch (e) {
+      setAviso({ tono: "red", texto: `No se pudo: ${e.message || e}` });
+    } finally { setTrabajando(null); }
+  };
+
   const leerYReconocer = async () => {
     if (!archivos.length) return;
     setAviso(null); setFilas([]); setEleccion({});
@@ -11149,9 +11196,12 @@ function ComprobantesPagoPanel({ unidad, transacciones = [], transaccionesApi, c
       setFilas(resultado);
       setArchivos([]);
       const n = (e) => resultado.filter((r) => r.estado === e).length;
+      let enDrive = "";
+      try { enDrive = await pasarADrive(resultado.filter((r) => r.hecho).map((r) => r.t?.id)); }
+      catch (e) { enDrive = ` No se pudo pasar a Drive: ${e.message || e}.`; }
       setAviso({ tono: n("error") ? "red" : "teal",
         texto: `${n("pagado")} marcada(s) como Pagada, ${n("adjuntado")} con comprobante adjuntado, ${n("revisar")} por revisar, `
-          + `${n("sin_transaccion")} sin transacción${n("error") ? `, ${n("error")} con error` : ""}.` });
+          + `${n("sin_transaccion")} sin transacción${n("error") ? `, ${n("error")} con error` : ""}.` + enDrive });
     } catch (err) {
       setAviso({ tono: "red", texto: `No se pudo terminar: ${err.message || err}` });
     } finally {
@@ -11168,6 +11218,8 @@ function ComprobantesPagoPanel({ unidad, transacciones = [], transaccionesApi, c
       const hecho = await aplicar(fila, t);
       setFilas((fs) => fs.map((f) => f.key === fila.key
         ? { ...f, t, hecho, estado: hecho.marcar ? "pagado" : "adjuntado", motivo: null } : f));
+      try { const txt = await pasarADrive([t.id]); if (txt) setAviso({ tono: /problema/.test(txt) ? "red" : "teal", texto: `${t.folio_transaccion}:${txt}` }); }
+      catch { /* el comprobante ya quedó en la transacción; Sincronizar lo pasa después */ }
     } catch (err) {
       setFilas((fs) => fs.map((f) => f.key === fila.key ? { ...f, motivo: err.message || String(err) } : f));
     } finally {
@@ -11254,6 +11306,12 @@ function ComprobantesPagoPanel({ unidad, transacciones = [], transaccionesApi, c
           {trabajando ? "Trabajando…" : `Leer y reconocer ${archivos.length || ""} archivo(s)`}
         </Button>
         {archivos.length > 0 && !trabajando && <Button variant="ghost" onClick={() => setArchivos([])}>Quitar todos</Button>}
+        {!archivos.length && !trabajando && (
+          <Button variant="ghost" onClick={pendientesADrive}
+            title="Copia a la carpeta de Drive de cada transacción los comprobantes ya cargados que todavía no están en ella">
+            Pasar pendientes a Drive
+          </Button>
+        )}
         {trabajando && <span style={{ fontSize: 12, color: T.textDim }}>{trabajando}</span>}
       </div>
 
@@ -11335,11 +11393,49 @@ function ComprobantesPagoPanel({ unidad, transacciones = [], transaccionesApi, c
   );
 }
 
+/* v3.82.0: el avance de Pegar desde Excel se guarda en este navegador (por compañía), así no se
+   pierde al cambiar de pestaña, de sección o al recargar. Se borra con Vaciar o al insertar todo. */
+const llaveBorradorPegar = (unidad) => `pegar-excel-borrador-${unidad || "-"}`;
+function leerBorradorPegar(unidad) {
+  try {
+    const b = JSON.parse(localStorage.getItem(llaveBorradorPegar(unidad)) || "null");
+    return b && Array.isArray(b.filas) && b.filas.length ? b : null;
+  } catch { return null; }
+}
+const filaPegarConDatos = (f) => COLS_PEGAR.some((c) => String(f[c.key] ?? "").trim() !== "") || !!f._padreId;
+
 function PegarTransaccionesPanel({ unidad, partidas, proveedores, cuentas = [], transaccionesApi, transacciones = [] }) {
-  const [filas, setFilas] = useState(() => Array.from({ length: 12 }, filaPegarVacia));
-  const [moneda, setMoneda] = useState("MXP");
-  const [partidaId, setPartidaId] = useState("");
-  const [dia, setDia] = useState(hoyLocalISO());
+  const borradorIni = useMemo(() => leerBorradorPegar(unidad), []);
+  const [filas, setFilas] = useState(() => borradorIni?.filas || Array.from({ length: 12 }, filaPegarVacia));
+  const [moneda, setMoneda] = useState(borradorIni?.moneda || "MXP");
+  const [partidaId, setPartidaId] = useState(borradorIni?.partidaId || "");
+  const [dia, setDia] = useState(borradorIni?.dia || hoyLocalISO());
+  const [borradorGuardado, setBorradorGuardado] = useState(!!borradorIni);
+  // Al cambiar de compañía se carga su propio borrador (o una cuadrícula limpia).
+  const unidadBorrador = useRef(unidad);
+  useEffect(() => {
+    if (unidadBorrador.current === unidad) return;
+    unidadBorrador.current = unidad;
+    const b = leerBorradorPegar(unidad);
+    setFilas(b?.filas || Array.from({ length: 12 }, filaPegarVacia));
+    setMoneda(b?.moneda || "MXP"); setPartidaId(b?.partidaId || ""); setDia(b?.dia || hoyLocalISO());
+    setBorradorGuardado(!!b);
+  }, [unidad]);
+  useEffect(() => {
+    if (unidadBorrador.current !== unidad) return;
+    const t = setTimeout(() => {
+      try {
+        if (filas.some(filaPegarConDatos)) {
+          localStorage.setItem(llaveBorradorPegar(unidad), JSON.stringify({ filas, moneda, partidaId, dia, guardado: new Date().toISOString() }));
+          setBorradorGuardado(true);
+        } else {
+          localStorage.removeItem(llaveBorradorPegar(unidad));
+          setBorradorGuardado(false);
+        }
+      } catch { /* sin almacenamiento: se sigue sin guardar */ }
+    }, 400);
+    return () => clearTimeout(t);
+  }, [filas, moneda, partidaId, dia, unidad]);
   const [insertando, setInsertando] = useState(false);
   const [aviso, setAviso] = useState(null);
 
@@ -11751,6 +11847,9 @@ function PegarTransaccionesPanel({ unidad, partidas, proveedores, cuentas = [], 
       <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap", marginTop: 12 }}>
         <Button variant="ghost" onClick={() => setFilas((fs) => [...fs, ...Array.from({ length: 10 }, filaPegarVacia)])}>+ 10 filas</Button>
         <Button variant="ghost" onClick={() => { if (confirm("¿Vaciar toda la cuadrícula?")) { setFilas(Array.from({ length: 12 }, filaPegarVacia)); setAviso(null); } }}>Vaciar</Button>
+        {borradorGuardado && (
+          <span style={{ fontSize: 11.5, color: T.textFaint }} title="Se guarda en este navegador: puedes cambiar de pestaña o recargar sin perderlo. Vaciar lo borra.">💾 Avance guardado</span>
+        )}
         <div style={{ flex: 1 }} />
         <span style={{ fontSize: 12.5, color: T.textDim }}>
           {listas.length} lista(s){nParc ? ` (${nParc} parcialidades)` : ""}{conError.length ? ` · ${conError.length} con error` : ""} · Total{" "}

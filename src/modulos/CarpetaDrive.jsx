@@ -44,6 +44,93 @@ export async function sincronizarCarpetas(ids, alAvanzar) {
   return res;
 }
 
+/* v3.85.0: transacciones de la compañía con carpeta ligada que tienen archivos que todavía no
+   están copiados en ella (los de la transacción y los de su Solicitud). Misma regla que Sincronizar. */
+const CATS_COPIA = ["factura", "xml", "cotizacion", "soporte", "comprobante", "rep", "spp"];
+async function enTrozos(ids, fn, n = 150) {
+  const out = [];
+  for (let i = 0; i < ids.length; i += n) out.push(...((await fn(ids.slice(i, i + n))) || []));
+  return out;
+}
+export async function transaccionesConPendientesDrive(unidad) {
+  const { data: ligas, error } = await supabase.from("drive_prog_carpetas").select("transaccion_id").eq("unidad", unidad).limit(5000);
+  if (error) throw error;
+  const txIds = [...new Set((ligas || []).map((x) => x.transaccion_id))];
+  if (!txIds.length) return [];
+  const txs = await enTrozos(txIds, async (ids) => (await supabase.from("transacciones").select("id, folio_transaccion, solicitud_id, solicitud_concepto_id").in("id", ids)).data);
+  const conArchivo = (q) => q.neq("estado", "por_borrar").or("drive_file_id.not.is.null,storage_path.not.is.null");
+  const propios = await enTrozos(txIds, async (ids) => (await conArchivo(supabase.from("adjuntos").select("id, entidad_id")
+    .eq("entidad", "transaccion").in("entidad_id", ids).in("categoria", CATS_COPIA).eq("vinculado_drive", false))).data);
+  const solIds = [...new Set(txs.map((t) => t.solicitud_id).filter(Boolean))];
+  const conIds = [...new Set(txs.map((t) => t.solicitud_concepto_id).filter(Boolean))];
+  const deSol = solIds.length ? await enTrozos(solIds, async (ids) => (await conArchivo(supabase.from("adjuntos").select("id, entidad_id").eq("entidad", "solicitud").in("entidad_id", ids))).data) : [];
+  const deCon = conIds.length ? await enTrozos(conIds, async (ids) => (await conArchivo(supabase.from("adjuntos").select("id, entidad_id").eq("entidad", "solicitud_concepto").in("entidad_id", ids))).data) : [];
+  const copiados = await enTrozos(txIds, async (ids) => (await supabase.from("drive_prog_archivos").select("transaccion_id, adjunto_id").in("transaccion_id", ids)).data);
+  const hechos = new Set(copiados.map((c) => `${c.transaccion_id}|${c.adjunto_id}`));
+  const res = [];
+  for (const t of txs) {
+    const adjs = [
+      ...propios.filter((a) => a.entidad_id === t.id),
+      ...deSol.filter((a) => a.entidad_id === t.solicitud_id),
+      ...deCon.filter((a) => a.entidad_id === t.solicitud_concepto_id),
+    ];
+    const faltan = adjs.filter((a) => !hechos.has(`${t.id}|${a.id}`)).length;
+    if (faltan) res.push({ id: t.id, folio: t.folio_transaccion || "", faltan });
+  }
+  return res.sort((a, b) => a.folio.localeCompare(b.folio));
+}
+
+/* Botón para poner al día todas las carpetas de la compañía de una vez. */
+function PonerAlDiaDrive({ unidad, transacciones = [] }) {
+  const [estado, setEstado] = useState(null);   // { fase, total, hechas, ok, fallas, faltan }
+  const correr = async () => {
+    setEstado({ fase: "buscando" });
+    try {
+      const pend = await transaccionesConPendientesDrive(unidad);
+      if (!pend.length) { setEstado({ fase: "listo", total: 0, ok: 0, fallas: [], archivos: 0 }); return; }
+      const archivos = pend.reduce((s, x) => s + x.faltan, 0);
+      if (!window.confirm(`${pend.length} transacción(es) de ${unidad} tienen ${archivos} archivo(s) que no están en su carpeta de Drive.\n\n¿Copiarlos ahora? Puede tardar unos minutos; no cierres la página.`)) { setEstado(null); return; }
+      const folioDe = new Map(pend.map((x) => [x.id, x.folio]));
+      setEstado({ fase: "copiando", total: pend.length, hechas: 0, ok: 0, fallas: [], archivos });
+      const fallas = [];
+      let ok = 0, hechas = 0;
+      for (const x of pend) {
+        try {
+          const r = await invocarDrive({ accion: "sincronizar", transaccion_id: x.id });
+          if (r?.errores?.length) fallas.push(`${folioDe.get(x.id)}: ${r.errores[0]}`); else ok++;
+        } catch (e) { fallas.push(`${folioDe.get(x.id)}: ${e.message || e}`); }
+        hechas++;
+        setEstado({ fase: "copiando", total: pend.length, hechas, ok, fallas: [...fallas], archivos });
+      }
+      setEstado({ fase: "listo", total: pend.length, hechas, ok, fallas, archivos });
+    } catch (e) { setEstado({ fase: "error", texto: e.message || String(e) }); }
+  };
+  const ocupado = estado?.fase === "buscando" || estado?.fase === "copiando";
+  return (
+    <>
+      <Button variant="ghost" disabled={ocupado} onClick={correr}
+        title="Copia a la carpeta de Drive de cada transacción ligada los archivos que todavía no están en ella">
+        {ocupado ? (estado.fase === "buscando" ? "Buscando pendientes…" : `Copiando ${estado.hechas} de ${estado.total}…`) : "⇪ Poner al día carpetas"}
+      </Button>
+      {estado && !ocupado && (
+        <div style={{ flexBasis: "100%", fontSize: 12.5, marginTop: 6, color: estado.fase === "error" || estado.fallas?.length ? T.red : T.green }}>
+          {estado.fase === "error" ? `No se pudo: ${estado.texto}`
+            : !estado.total ? "Todas las carpetas ligadas ya tienen sus archivos."
+            : `Listo: ${estado.ok} de ${estado.total} transacción(es) al día.`}
+          {estado.fallas?.length > 0 && (
+            <div style={{ marginTop: 4, color: T.textDim }}>
+              Con problema ({estado.fallas.length}):
+              {estado.fallas.slice(0, 8).map((f, i) => <div key={i}>· {f}</div>)}
+              {estado.fallas.length > 8 && <div>· …y {estado.fallas.length - 8} más</div>}
+            </div>
+          )}
+          <button type="button" onClick={() => setEstado(null)} style={{ marginLeft: 8, border: "none", background: "transparent", color: T.accent, cursor: "pointer", fontSize: 12 }}>cerrar</button>
+        </div>
+      )}
+    </>
+  );
+}
+
 /* Recuadro en el detalle de la transacción. */
 export function CarpetaDrivePanel({ transaccion }) {
   const t = transaccion;
@@ -1704,6 +1791,7 @@ export function EscaneoDrivePanel({ unidad, transacciones = [], proveedores = []
         <div style={{ fontSize: 15, fontWeight: 700, flex: 1 }}>Carpetas en Drive</div>
         <Button variant={vista === "arbol" ? "primary" : "ghost"} onClick={() => setVista("arbol")}>Árbol</Button>
         <Button variant={vista === "ligar" ? "primary" : "ghost"} onClick={() => setVista("ligar")}>Escanear y ligar</Button>
+        <PonerAlDiaDrive unidad={unidad} transacciones={transacciones} />
       </div>
       {vista === "ligar" && <>
       <div style={{ fontSize: 12, color: T.textDim, margin: "4px 0 12px", lineHeight: 1.5 }}>

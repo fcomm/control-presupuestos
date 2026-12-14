@@ -402,8 +402,9 @@ const uid = () => {
 // MINOR = feature nueva, PATCH = fix/ajuste menor. Se muestra en el header de
 // la app y debe ir en el nombre del archivo que se comparte (App-v1.5.0.jsx).
 // ----------------------------------------------------------------------
-const APP_VERSION = "3.84.0";
+const APP_VERSION = "3.85.0";
 const CHANGELOG = [
+  { v: "3.85.0", desc: "Carpetas en Drive: boton Poner al dia carpetas, que busca todas las transacciones ligadas de la compania con archivos que no estan en su carpeta (de la transaccion y de su Solicitud) y los copia de una vez, con avance y lista de las que tuvieron problema." },
   { v: "3.84.0", desc: "Pagos desde PDF: boton Pasar pendientes a Drive, que copia a la carpeta de cada transaccion los comprobantes ya cargados que no habian llegado." },
   { v: "3.83.0", desc: "Pagos desde PDF: el comprobante reconocido se pasa en ese momento a la carpeta de Drive de la transaccion (si tiene una ligada). Sincronizar ya copia tambien los archivos que la cuenta de CTM o ISE no podia copiar (los baja con la cuenta que los ve y los sube a la carpeta)." },
   { v: "3.82.0", desc: "Pegar desde Excel: el avance (filas, moneda, partida, dia y coincidencias elegidas) se guarda en el navegador por compania; ya no se pierde al cambiar de pestana o seccion, ni al recargar. Se borra con Vaciar o cuando se insertan todas las filas." },

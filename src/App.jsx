@@ -402,8 +402,10 @@ const uid = () => {
 // MINOR = feature nueva, PATCH = fix/ajuste menor. Se muestra en el header de
 // la app y debe ir en el nombre del archivo que se comparte (App-v1.5.0.jsx).
 // ----------------------------------------------------------------------
-const APP_VERSION = "3.85.0";
+const APP_VERSION = "3.86.1";
 const CHANGELOG = [
+  { v: "3.86.1", desc: "Pegar desde Excel: la busqueda de proveedor reconoce tambien siglas (CFE = Comision Federal de Electricidad) y las propone para elegir." },
+  { v: "3.86.0", desc: "Pegar desde Excel: el proveedor se busca por parecido en el catalogo (nombre sin SA DE CV ni acentos, palabras en comun, uno contenido en otro) y por el historial de transacciones con ese mismo nombre. Si hay uno claro se asigna solo y se avisa para revisarlo; si hay varios parecidos aparece una lista para elegir (con SAE y % de parecido) o dejarlo como texto. Al asignarlo toma tambien su cuenta." },
   { v: "3.85.0", desc: "Carpetas en Drive: boton Poner al dia carpetas, que busca todas las transacciones ligadas de la compania con archivos que no estan en su carpeta (de la transaccion y de su Solicitud) y los copia de una vez, con avance y lista de las que tuvieron problema." },
   { v: "3.84.0", desc: "Pagos desde PDF: boton Pasar pendientes a Drive, que copia a la carpeta de cada transaccion los comprobantes ya cargados que no habian llegado." },
   { v: "3.83.0", desc: "Pagos desde PDF: el comprobante reconocido se pasa en ese momento a la carpeta de Drive de la transaccion (si tiene una ligada). Sincronizar ya copia tambien los archivos que la cuenta de CTM o ISE no podia copiar (los baja con la cuenta que los ve y los sube a la carpeta)." },
@@ -10650,6 +10652,38 @@ const COLS_PEGAR = [
 ];
 const filaPegarVacia = () => ({ _id: uid(), ...Object.fromEntries(COLS_PEGAR.map((c) => [c.key, ""])) });
 
+/* v3.86.0: proveedores del catálogo que se parecen al nombre que trae la fila.
+   Puntúa por nombre normalizado (sin SA DE CV, acentos ni signos), palabras en común,
+   uno contenido en el otro, y por el historial: si ese mismo texto ya se ligó antes a un
+   proveedor en otra transacción, ese va primero. Devuelve [{ p, score, por }] de mayor a menor. */
+function sugerirProveedoresPegar(texto, lista, historial) {
+  const n = normProveedor(texto);
+  if (!n) return [];
+  const palabras = (s) => new Set(s.split(" ").filter((w) => w.length >= 3));
+  const ta = palabras(n), ca = n.replace(/ /g, "");
+  const res = [];
+  for (const p of lista) {
+    const m = normProveedor(p.nombre);
+    if (!m) continue;
+    let score = 0, por = "nombre parecido";
+    if (m === n) { score = 1; por = "mismo nombre"; }
+    else {
+      const tb = palabras(m);
+      const comunes = [...ta].filter((w) => tb.has(w)).length;
+      if (comunes) score = 0.7 * comunes / Math.max(1, Math.min(ta.size, tb.size)) + 0.3 * comunes / Math.max(ta.size, tb.size, 1);
+      const cb = m.replace(/ /g, "");
+      if (ca.length >= 5 && cb.length >= 5 && (ca.includes(cb) || cb.includes(ca))) score = Math.max(score, 0.9);
+      // Siglas: "CFE" = Comisión Federal de Electricidad (se propone, no se asigna sola).
+      const siglas = m.split(" ").filter((w) => w.length >= 3).map((w) => w[0]).join("");
+      if (/^[A-Z]{2,6}$/.test(n) && siglas.length >= 2 && (siglas === n || siglas.startsWith(n))) { score = Math.max(score, 0.85); por = "siglas"; }
+    }
+    const usos = historial.get(n)?.get(p.id) || 0;
+    if (usos && score < 1) { score = Math.max(score, 0.95); por = `ya se usó ${usos} vez(es) con este nombre`; }
+    if (score >= 0.5) res.push({ p, score, por });
+  }
+  return res.sort((a, b) => b.score - a.score || String(a.p.nombre).localeCompare(String(b.p.nombre))).slice(0, 6);
+}
+
 /* Texto del portapapeles de Excel → matriz de celdas. Excel separa con
    tabuladores y saltos de línea, y pone entre comillas las celdas que
    llevan un salto de línea dentro (conceptos largos). */
@@ -11465,6 +11499,19 @@ function PegarTransaccionesPanel({ unidad, partidas, proveedores, cuentas = [], 
     .filter((c) => c.pctLibre > 1e-6)
     .sort((a, b) => String(a.t.folio_transaccion).localeCompare(String(b.t.folio_transaccion)));
   const compraPorId = new Map(comprasPPD.map((c) => [c.t.id, c]));
+  /* v3.86.0: catálogo de proveedores de la compañía e historial "texto → proveedor" de sus transacciones. */
+  const provsUnidad = useMemo(() => proveedores.filter((pv) => pv.unidad === unidad && pv.nombre), [proveedores, unidad]);
+  const historialProv = useMemo(() => {
+    const h = new Map();
+    for (const t of transacciones) {
+      if (t.unidad_detectada !== unidad || !t.proveedor_id || !t.proveedor) continue;
+      const k = normProveedor(t.proveedor);
+      if (!k) continue;
+      if (!h.has(k)) h.set(k, new Map());
+      h.get(k).set(t.proveedor_id, (h.get(k).get(t.proveedor_id) || 0) + 1);
+    }
+    return h;
+  }, [transacciones, unidad]);
 
   const setCelda = (i, key, v) => setFilas((fs) => fs.map((f, j) => (j === i ? { ...f, [key]: v } : f)));
 
@@ -11599,10 +11646,22 @@ function PegarTransaccionesPanel({ unidad, partidas, proveedores, cuentas = [], 
     if (!(importe > 0)) errores.push("Falta el importe o no es un número.");
     if (!proveedorTxt) errores.push("Falta el proveedor.");
     if (!concepto) errores.push("Falta el concepto.");
-    const prov = proveedorTxt
-      ? proveedores.find((pv) => pv.nombre && pv.nombre.trim().toUpperCase() === proveedorTxt.toUpperCase() && pv.unidad === unidad)
-      : null;
-    if (proveedorTxt && !prov) avisos.push("Proveedor fuera del catálogo: se guarda como texto.");
+    /* v3.86.0: el proveedor se busca por parecido. f._provId: undefined = automático,
+       "" = el usuario lo dejó como texto, id = el que eligió. */
+    const sugProv = proveedorTxt ? sugerirProveedoresPegar(proveedorTxt, provsUnidad, historialProv) : [];
+    let prov = null;
+    if (f._provId) prov = provsUnidad.find((pv) => pv.id === f._provId) || null;
+    else if (f._provId === undefined && sugProv.length) {
+      const [a1, a2] = sugProv;
+      if (a1.score >= 1 || (a1.score >= 0.9 && (!a2 || a2.score <= a1.score - 0.1))) prov = a1.p;
+    }
+    if (proveedorTxt) {
+      if (prov && f._provId === undefined && normProveedor(prov.nombre) !== normProveedor(proveedorTxt))
+        avisos.push(`Proveedor propuesto: ${prov.nombre} (${sugProv[0].por}); revísalo.`);
+      else if (!prov && f._provId === "") avisos.push("Se guarda como texto, fuera del catálogo.");
+      else if (!prov && sugProv.length) avisos.push(`Proveedor fuera del catálogo: hay ${sugProv.length} parecido(s), elige uno.`);
+      else if (!prov) avisos.push("Proveedor fuera del catálogo: se guarda como texto.");
+    }
     let fp = String(f.forma_pago || "").trim();
     if (/^\d$/.test(fp)) fp = "0" + fp;
     const forma = cruzarCatalogoPago(fp, FORMAS_PAGO);
@@ -11626,7 +11685,7 @@ function PegarTransaccionesPanel({ unidad, partidas, proveedores, cuentas = [], 
     if (existente) {
       usadas.add(existente.id);
       if (existente.status === "Pagado") {
-        return { errores, avisos, prov, coinc, existente, omitir: true };
+        return { errores, avisos, prov, sugProv, coinc, existente, omitir: true };
       }
       const patch = { importe: Math.round(importe * 100) / 100, dia: dia || existente.dia };
       if (String(f.folio_factura || "").trim()) patch.folio_factura = String(f.folio_factura).trim();
@@ -11636,11 +11695,11 @@ function PegarTransaccionesPanel({ unidad, partidas, proveedores, cuentas = [], 
       if (String(f.area || "").trim() && !existente.area) patch.area = String(f.area).trim();
       if (prov && !existente.proveedor_id) { patch.proveedor_id = prov.id; patch.proveedor = prov.nombre; }
       const cambios = Object.keys(patch).filter((k) => String(patch[k] ?? "") !== String(existente[k] ?? ""));
-      return { errores, avisos, prov, coinc, existente, patch, cambios };
+      return { errores, avisos, prov, sugProv, coinc, existente, patch, cambios };
     }
     const cats = partidaSel ? (RUBROS.find((r) => r.rubro === partidaSel.rubro)?.categorias || CATEGORIAS_TODAS) : CATEGORIAS_TODAS;
     return {
-      errores, avisos, prov, coinc,
+      errores, avisos, prov, sugProv, coinc,
       registro: errores.length ? null : {
         id: uid(), folio_transaccion: null, registrada_en: null,
         unidad_detectada: unidad, partida_id: partidaSel ? partidaSel.id : null,
@@ -11832,6 +11891,21 @@ function PegarTransaccionesPanel({ unidad, partidas, proveedores, cuentas = [], 
                           {a.prov && !a.avisos.length ? " · proveedor del catálogo" : ""}
                         </span>
                       )}
+                    {!a.vacia && !a.ignorar && !a.esParcialidad && !a.omitir && a.sugProv?.length > 0
+                      && !(a.prov && a.sugProv[0].score >= 1 && a.sugProv[0].p.id === a.prov.id) && (
+                      <select value={a.prov?.id || ""} title="Proveedor del catálogo para esta fila"
+                        onChange={(e) => { const v = e.target.value; setFilas((fs) => fs.map((x, j) => (j === i ? { ...x, _provId: v } : x))); }}
+                        style={{ display: "block", width: "100%", marginTop: 4, fontSize: 11, padding: "2px 4px",
+                          border: `1px solid ${a.prov ? T.border : T.amber}`, borderRadius: 4, background: T.panel, color: T.text }}>
+                        <option value="">{a.prov ? "Quitar: dejar como texto" : "— Elige proveedor —"}</option>
+                        {a.sugProv.map((s2) => (
+                          <option key={s2.p.id} value={s2.p.id}>
+                            {s2.p.nombre}{s2.p.id_sae ? ` · SAE ${s2.p.id_sae}` : ""} · {Math.round(s2.score * 100)}% ({s2.por})
+                          </option>
+                        ))}
+                        {a.prov && !a.sugProv.some((s2) => s2.p.id === a.prov.id) && <option value={a.prov.id}>{a.prov.nombre}</option>}
+                      </select>
+                    )}
                   </td>
                   <td style={{ padding: 0, textAlign: "center", borderBottom: `1px solid ${T.borderSoft}` }}>
                     <button type="button" aria-label={`Quitar fila ${i + 1}`} title="Quitar esta fila"

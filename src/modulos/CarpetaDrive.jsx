@@ -1593,6 +1593,7 @@ function ArbolDrive({ unidad, transacciones = [], proveedores = [], onCrearTrans
 }
 
 export function EscaneoDrivePanel({ unidad, transacciones = [], proveedores = [], gruposZona = {}, onCrearTransaccion }) {
+  const provDeTx = (t) => (t.proveedor_id && proveedores.find((x) => x.id === t.proveedor_id)?.nombre) || t.proveedor || "sin proveedor";
   const [habilitada, setHabilitada] = useState(null);
   const [avance, setAvance] = useState("");
   const [filas, setFilas] = useState(null);
@@ -1890,12 +1891,24 @@ export function EscaneoDrivePanel({ unidad, transacciones = [], proveedores = []
                             const otra = (usos.get(t.id) || []).some((c) => c !== f.clave);
                             return (
                               <option key={t.id} value={t.id}>
-                                {t.folio_transaccion || "(sin folio)"} · {t.concepto_detallado || "sin concepto"} · {fmtMonto(t)}{score >= 0.5 ? " ✓" : ""}{otra ? "  (ya elegida en otra carpeta)" : ""}
+                                {t.folio_transaccion || "(sin folio)"} · {provDeTx(t)} · {t.concepto_detallado || "sin concepto"} · {fmtMonto(t)}{score >= 0.5 ? " ✓" : ""}{otra ? "  (ya elegida en otra carpeta)" : ""}
                               </option>
                             );
                           })}
                         </select>
                       )}
+                      {(() => {
+                        // v3.90.0: el proveedor de la transacción elegida, a la vista.
+                        const tx = f.opciones.find((o) => o.t.id === elegidas[f.clave])?.t;
+                        if (!tx) return null;
+                        const p = tx.proveedor_id && proveedores.find((x) => x.id === tx.proveedor_id);
+                        return (
+                          <div style={{ fontSize: 11.5, color: T.textDim, marginTop: 3 }}>
+                            Proveedor: <b style={{ color: T.text }}>{p?.nombre || tx.proveedor || "sin proveedor"}</b>
+                            {p?.id_sae ? <span style={{ color: T.textFaint }}> · SAE {p.id_sae}</span> : null}
+                          </div>
+                        );
+                      })()}
                     </td>
                     <td style={{ ...td, textAlign: "right" }}>
                       {ocultas.has(f.clave)

@@ -402,8 +402,9 @@ const uid = () => {
 // MINOR = feature nueva, PATCH = fix/ajuste menor. Se muestra en el header de
 // la app y debe ir en el nombre del archivo que se comparte (App-v1.5.0.jsx).
 // ----------------------------------------------------------------------
-const APP_VERSION = "3.89.0";
+const APP_VERSION = "3.90.0";
 const CHANGELOG = [
+  { v: "3.90.0", desc: "Escanear y ligar: cada opcion de transaccion muestra el proveedor, y debajo de la lista se ve el proveedor (con SAE) de la transaccion elegida." },
   { v: "3.89.0", desc: "Registrar varias transacciones es mucho mas rapido: primero se asignan todos los folios seguidos (consultando el folio mas alto una sola vez por prefijo y reintentando solo si alguien mas tomo el numero) y despues se generan los REG de 3 en 3. El boton muestra el avance (Folios 12/40, REG 5/40). Aplica a Registrar, a Reportar y a Enviar a Pagos." },
   { v: "3.88.1", desc: "Editar varias transacciones: la lista de Proyecto ofrece las mismas opciones que el formulario individual, incluidos Todos y los marcadores Gral." },
   { v: "3.88.0", desc: "Completar borradores: la partida, la zona y el proyecto se proponen sobre todo por el CONCEPTO: se buscan transacciones registradas con concepto parecido (con mas peso si son del mismo proveedor) y la partida en la que quedaron, y se compara el concepto con la partida entendiendo abreviaturas (MANTTO = Mantenimiento) y codigos de unidad (ISE-V62). Lo que el proveedor usa en general solo desempata. Asi un proveedor de combustible con un servicio de mantenimiento va a la partida de mantenimientos." },

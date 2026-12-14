@@ -402,8 +402,9 @@ const uid = () => {
 // MINOR = feature nueva, PATCH = fix/ajuste menor. Se muestra en el header de
 // la app y debe ir en el nombre del archivo que se comparte (App-v1.5.0.jsx).
 // ----------------------------------------------------------------------
-const APP_VERSION = "3.92.0";
+const APP_VERSION = "3.93.0";
 const CHANGELOG = [
+  { v: "3.93.0", desc: "Transaccion: al elegir proveedor, si tiene una sola cuenta bancaria (o una sola en la moneda de la transaccion) se selecciona sola. Tambien si la cuenta se da de alta despues desde el mismo formulario." },
   { v: "3.92.0", desc: "Autorizacion Semanal: el Excel de Transacciones y su vista previa van subordinados a la semana elegida en Pagos de Semana (lunes a viernes, por dia de pago); se quita el rango Desde/Hasta, que no tenia efecto claro." },
   { v: "3.91.0", desc: "Cierre de sesion automatico por inactividad (30 minutos) para usuarios que no son administradores. La actividad cuenta en cualquier pestana abierta de la app; un minuto antes aparece un aviso con Seguir conectado. Si la computadora estuvo suspendida mas del limite, al volver se cierra la sesion. Los administradores no tienen limite." },
   { v: "3.90.0", desc: "Escanear y ligar: cada opcion de transaccion muestra el proveedor, y debajo de la lista se ve el proveedor (con SAE) de la transaccion elegida." },
@@ -1046,6 +1047,16 @@ async function maxFolioTransaccionReal(prefix) {
    caso son las importadas de Sheets que la migración 49 dio por registradas
    sin que nunca tuvieran número. Sin esto quedaban atoradas: ningún camino
    les asignaba folio porque todos preguntaban solo por registrada_en. */
+/* v3.93.0: la cuenta que se pone sola al elegir proveedor: si tiene una sola cuenta, esa;
+   si tiene varias pero solo una en la moneda de la transacción, esa. Si no, ninguna. */
+function cuentaAutomatica(cuentas, proveedorId, moneda) {
+  if (!proveedorId) return "";
+  const todas = cuentas.filter((c) => c.proveedor_id === proveedorId);
+  if (todas.length === 1) return todas[0].id;
+  const enMoneda = todas.filter((c) => mismaMoneda(c.divisa || "MXP", moneda || "MXP"));
+  return enMoneda.length === 1 ? enMoneda[0].id : "";
+}
+
 const pendienteDeRegistro = (t) => !!t && (!t.registrada_en || !t.folio_transaccion);
 
 async function registrarTransaccion(transaccionesApi, t, unidad, transUnidad) {
@@ -9150,6 +9161,12 @@ function TransaccionQuickEditModal({ transaccion, onClose, transaccionesApi, pro
   };
   const proveedoresUnidad = proveedoresApi.rows.filter((p) => p.unidad === unidad);
   const cuentasDelProveedorSeleccionado = form.proveedor_id ? cuentasApi.rows.filter((c) => c.proveedor_id === form.proveedor_id) : [];
+  // Si el proveedor tiene una sola cuenta (o llega su cuenta después de darlo de alta), se pone sola.
+  useEffect(() => {
+    if (!form.proveedor_id || form.cuenta_id) return;
+    const id = cuentaAutomatica(cuentasApi.rows, form.proveedor_id, form.moneda);
+    if (id) setForm((f) => (f.proveedor_id === form.proveedor_id && !f.cuenta_id ? { ...f, cuenta_id: id } : f));
+  }, [form.proveedor_id, form.moneda, cuentasDelProveedorSeleccionado.length]);
 
   const submit = async (e) => {
     e.preventDefault();
@@ -13924,6 +13941,12 @@ function TransaccionesTab({ unidad, unidades, partidas, partidasApi, transaccion
   // componente: fallaba en la consola sin que nada visible ocurriera.
   const [sppDe, setSppDe] = useState(null);
   const cuentasDelProveedorSeleccionado = form.proveedor_id ? cuentasApi.rows.filter((c) => c.proveedor_id === form.proveedor_id) : [];
+  // v3.93.0: si el proveedor tiene una sola cuenta (o una sola en la moneda), se pone sola.
+  useEffect(() => {
+    if (!form.proveedor_id || form.cuenta_id) return;
+    const id = cuentaAutomatica(cuentasApi.rows, form.proveedor_id, form.moneda);
+    if (id) setForm((f) => (f.proveedor_id === form.proveedor_id && !f.cuenta_id ? { ...f, cuenta_id: id } : f));
+  }, [form.proveedor_id, form.moneda, cuentasDelProveedorSeleccionado.length]);
   const transUnidad = useMemo(() => transacciones.filter((t) => t.unidad_detectada === unidad), [transacciones, unidad]);
   /* v3.27.0: contratos con clientes, para asignarle a la transacción el suyo.
      v3.51.0: lectura simple, sin suscripción en vivo (la lista casi no cambia

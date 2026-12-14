@@ -154,6 +154,8 @@ tr.det>td{background:var(--sunk);padding:0;border-bottom:1px solid var(--line)}
 .flist li{display:flex;gap:8px;align-items:center;padding:4px 0;border-top:1px solid var(--line)}
 .flist .role{color:var(--muted);min-width:118px}
 .flist .path{word-break:break-all;flex:1}
+.flist .monto{white-space:nowrap;text-align:right;min-width:96px;font-variant-numeric:tabular-nums}
+.flist .monto small{display:block;color:var(--muted);font-size:11px}
 .warns{margin:10px 0 0;padding:0;list-style:none;font-size:13px}
 .warns li{padding:5px 9px;border-radius:6px;margin-top:5px}
 .warns li.w{background:var(--warn-soft);color:var(--warn)}
@@ -195,7 +197,7 @@ dialog::backdrop{background:rgba(10,20,18,.5)}
 .dirhead h2{font:600 19px/1.2 var(--font-c);margin:0}
 .addcargo{margin-top:12px;padding:10px 12px;border:1.5px dashed var(--line);border-radius:8px;display:flex;flex-wrap:wrap;gap:6px 12px;align-items:center;background:var(--surface)}
 .addcargo.over{border-color:var(--accent);background:var(--accent-soft)}
-.flist .acc{display:flex;gap:4px}
+.flist .acc{display:flex;gap:4px;justify-content:flex-end;min-width:182px}
 .tree{background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:10px 14px 14px;font-size:13.5px}
 .tree details{margin-left:18px}
 .tree>details{margin-left:0}
@@ -1745,8 +1747,9 @@ function renderDesc() {
 /* ================= versión ================= */
 // Cambiar APP_VERSION en cada entrega (año.mes.día y un consecutivo del día) y anotar el cambio
 // en CAMBIOS. La app compara su versión con la del archivo publicado y avisa si ya hay otra.
-const APP_VERSION = "2026.11.18-2";
+const APP_VERSION = "2026.12.14-0";
 const CAMBIOS = [
+  ["2026.12.14-0", "En la ficha del gasto, cada factura muestra su monto y folio junto a su archivo."],
   ["2026.11.18-2", "Soporte adicional por gasto (SMI, solicitud…): se agrega sin quitar el comprobante y va al ZIP como «…-Soporte»."],
   ["2026.11.18-1", "Número de versión y aviso cuando hay una versión nueva publicada."],
   ["2026.11.18-0", "Una sola factura para varios cargos del mismo comercio (p. ej. dos pagos de hotel): se detecta y los impuestos se reparten; ISH leído del PDF."],
@@ -2521,7 +2524,16 @@ function detalleHtml(f) {
     ...a.soporte.map(d => [d, a.soporteManual?.has(d) ? "Soporte adicional" : d.recibo ? "Recibo de pago" : "Soporte"]),
   ];
   const acciones = d => `<span class="acc">${d.kind === "pdf" ? `<button class="btn small" data-ver="${d.id}">Ver</button>` : ""}${a.soporteManual?.has(d) ? `<button class="btn small" data-desligar="${d.id}" data-cargo="${cg.id}" title="Lo deja en _Sin asignar, sin borrarlo">Desligar</button>` : ""}${a.tipo !== "pase" ? `<button class="btn small" data-sust="${d.id}">Sustituir</button><button class="btn small" data-quitar="${d.id}">Quitar</button>` : ""}</span>`;
-  const lista = archivos.length ? `<ul class="flist">${archivos.map(([d, rol]) => `<li><span class="role">${rol}</span><span class="path">${esc(d.path)}</span>${acciones(d)}</li>`).join("")}</ul>` : "";
+  // Monto de cada factura junto a su archivo (XML y su PDF), para ver cómo se compone el gasto.
+  const cfdiDe = d => d.kind === "cfdi" ? d : a.docs.find(x => x.kind === "cfdi" && x.pdfs?.includes(d));
+  const montoDe = d => {
+    const c = cfdiDe(d);
+    if (!c || c.total == null) return "";
+    const fol = `${c.serie || ""}${c.folio || ""}`.trim();
+    return `<span class="monto">${fmt(c.total)}${c.moneda && c.moneda !== "MXN" ? " " + esc(c.moneda) : ""}${fol ? `<small>${esc(fol)}</small>` : ""}</span>`;
+  };
+  const conMonto = archivos.some(([d]) => cfdiDe(d));
+  const lista = archivos.length ? `<ul class="flist">${archivos.map(([d, rol]) => `<li><span class="role">${rol}</span><span class="path">${esc(d.path)}</span>${conMonto ? montoDe(d) || `<span class="monto"></span>` : ""}${acciones(d)}</li>`).join("")}</ul>` : "";
   const warns = f.notas.length ? `<ul class="warns">${f.notas.map(([k, t]) => `<li class="${k}">${esc(t)}</li>`).join("")}</ul>` : "";
 
   // controles

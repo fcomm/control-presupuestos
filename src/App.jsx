@@ -402,8 +402,10 @@ const uid = () => {
 // MINOR = feature nueva, PATCH = fix/ajuste menor. Se muestra en el header de
 // la app y debe ir en el nombre del archivo que se comparte (App-v1.5.0.jsx).
 // ----------------------------------------------------------------------
-const APP_VERSION = "3.88.0";
+const APP_VERSION = "3.89.0";
 const CHANGELOG = [
+  { v: "3.89.0", desc: "Registrar varias transacciones es mucho mas rapido: primero se asignan todos los folios seguidos (consultando el folio mas alto una sola vez por prefijo y reintentando solo si alguien mas tomo el numero) y despues se generan los REG de 3 en 3. El boton muestra el avance (Folios 12/40, REG 5/40). Aplica a Registrar, a Reportar y a Enviar a Pagos." },
+  { v: "3.88.1", desc: "Editar varias transacciones: la lista de Proyecto ofrece las mismas opciones que el formulario individual, incluidos Todos y los marcadores Gral." },
   { v: "3.88.0", desc: "Completar borradores: la partida, la zona y el proyecto se proponen sobre todo por el CONCEPTO: se buscan transacciones registradas con concepto parecido (con mas peso si son del mismo proveedor) y la partida en la que quedaron, y se compara el concepto con la partida entendiendo abreviaturas (MANTTO = Mantenimiento) y codigos de unidad (ISE-V62). Lo que el proveedor usa en general solo desempata. Asi un proveedor de combustible con un servicio de mantenimiento va a la partida de mantenimientos." },
   { v: "3.87.1", desc: "Completar borradores: tabla con anchos fijos y ajustables (arrastra el borde del encabezado, doble clic lo regresa), encabezado fijo al hacer scroll y la tabla se desplaza dentro del panel sin desbordarlo." },
   { v: "3.87.0", desc: "Transacciones > Importar / Exportar > Completar borradores: propone proveedor, zona, proyecto y partida para los borradores incompletos, a partir de lo registrado antes con el mismo solicitante, proveedor y area, y de las partidas del mes (proyecto, zona, categoria, concepto y la partida que suele usar el proveedor). Las propuestas seguras vienen marcadas; se revisa y se aplica en bloque. Al asignar proveedor toma su cuenta si tiene una sola en esa moneda." },
@@ -1085,6 +1087,69 @@ async function registrarTransaccion(transaccionesApi, t, unidad, transUnidad) {
       if (!choco || intento === 7) throw err;
     }
   }
+}
+
+/* v3.89.0: registrar varias de un jalón. Antes cada una consultaba el folio más alto,
+   se registraba y generaba su REG antes de pasar a la siguiente (~8 viajes a la base cada
+   una). Ahora: (1) los folios se asignan seguidos, consultando el más alto UNA vez por
+   prefijo y reintentando solo si alguien más tomó el número; (2) los REG se generan
+   después, varios a la vez. Las parcialidades van al final, cuando su compra ya tiene folio.
+   Devuelve las transacciones registradas, en el mismo orden en que entraron. */
+async function registrarVariasTransacciones(transaccionesApi, lista, unidad, transUnidad, alAvanzar) {
+  const pend = lista.filter(pendienteDeRegistro);
+  const normales = pend.filter((t) => !esParcialidad(t)), parciales = pend.filter(esParcialidad);
+  const siguiente = new Map();   // prefijo -> siguiente número a probar
+  const hechas = new Map();
+  let k = 0;
+  for (const t of normales) {
+    alAvanzar?.({ fase: "folios", hechas: k, total: pend.length });
+    const ahora = t.registrada_en || new Date().toISOString();
+    if (t.folio_transaccion) { hechas.set(t.id, await transaccionesApi.update(t.id, { registrada_en: ahora })); k++; continue; }
+    const mes = t.mes || (t.dia ? MESES[Number(String(t.dia).slice(5, 7)) - 1] : null);
+    const anio = t.anio || (t.dia ? Number(String(t.dia).slice(0, 4)) : new Date().getFullYear());
+    const { prefix, siguiente: local } = nextFolioTransaccion(unidad, mes, anio, transUnidad, 0);
+    if (!siguiente.has(prefix)) siguiente.set(prefix, Math.max(local, (await maxFolioTransaccionReal(prefix)) + 1));
+    for (let intento = 0; ; intento++) {
+      const n = siguiente.get(prefix);
+      try {
+        hechas.set(t.id, await transaccionesApi.update(t.id, { folio_transaccion: `${prefix}${String(n).padStart(3, "0")}`, registrada_en: ahora }));
+        siguiente.set(prefix, n + 1);
+        break;
+      } catch (err) {
+        const choco = /folio_transaccion|idx_transacciones_folio_transaccion/i.test(err?.message || "");
+        if (!choco || intento >= 8) throw err;
+        // Otro usuario tomó ese número: se vuelve a leer el más alto real.
+        siguiente.set(prefix, Math.max(n + 1, (await maxFolioTransaccionReal(prefix)) + 1));
+      }
+    }
+    k++;
+  }
+  // Parcialidades: con la lista ya actualizada, para encontrar el folio de su compra.
+  const actualizadas = transUnidad.map((x) => hechas.get(x.id) || x);
+  for (const t of parciales) {
+    alAvanzar?.({ fase: "folios", hechas: k, total: pend.length });
+    hechas.set(t.id, await registrarTransaccion(transaccionesApi, t, unidad, actualizadas));
+    k++;
+  }
+  alAvanzar?.({ fase: "folios", hechas: k, total: pend.length });
+  return lista.map((t) => hechas.get(t.id) || t);
+}
+
+/* Genera varios REG a la vez (3 en paralelo). Los que fallan se avisan, no detienen. */
+async function generarPolizasVarias(transaccionesApi, lista, unidad, partidas, alAvanzar, enParalelo = 3) {
+  const fallidas = [];
+  let i = 0, hechas = 0;
+  const trabajador = async () => {
+    while (i < lista.length) {
+      const t = lista[i++];
+      try { await generarPolizaTransaccion(transaccionesApi, t, unidad, partidas); }
+      catch (err) { fallidas.push(t.folio_transaccion || t.id); console.warn(`REG de ${t.folio_transaccion || t.id}:`, err); }
+      hechas++;
+      alAvanzar?.({ fase: "reg", hechas, total: lista.length });
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(enParalelo, lista.length) }, trabajador));
+  return fallidas;
 }
 
 // Inserta una transacción nueva reintentando el folio si otra persona (u otra
@@ -15600,14 +15665,12 @@ function TransaccionesTab({ unidad, unidades, partidas, partidasApi, transaccion
 
     setRegistrando(true);
     try {
-      /* Una por una y no en lote: cada folio se confirma contra la base y se
-         reintenta si choca. Un insert masivo calcularía todos los números de
-         golpe y el primer choque tumbaría el resto. */
-      for (const t of pend) {
-        const reg = await registrarTransaccion(transaccionesApi, t, unidad, transUnidad);
-        await polizaDe(reg || t);
-      }
+      /* v3.89.0: primero todos los folios (rápido), luego los REG varios a la vez. */
+      const avance = (a) => setRegistrando(a.fase === "folios" ? `Folios ${a.hechas}/${a.total}…` : `REG ${a.hechas}/${a.total}…`);
+      const regs = await registrarVariasTransacciones(transaccionesApi, pend, unidad, transUnidad, avance);
       setSeleccionadas(new Set());
+      const fallidas = await generarPolizasVarias(transaccionesApi, regs, unidad, partidas, avance);
+      if (fallidas.length) alert(`Registradas: ${regs.length}. No se pudo generar el REG de: ${fallidas.join(", ")}. Rehazlos con Generar REG.`);
     } catch (err) {
       alert("No se pudo registrar: " + (err.message || err));
     } finally {
@@ -15676,13 +15739,10 @@ function TransaccionesTab({ unidad, unidades, partidas, partidasApi, transaccion
      Solo al MARCAR. Quitar la marca no des-registra: el folio ya existió y
      liberarlo dejaría un hueco que nadie sabría explicar. */
   const registrarSiHaceFalta = async (ids) => {
-    for (const id of ids) {
-      const t = transUnidad.find((x) => x.id === id);
-      if (pendienteDeRegistro(t)) {
-        const reg = await registrarTransaccion(transaccionesApi, t, unidad, transUnidad);
-        await polizaDe(reg || t);
-      }
-    }
+    const pend = ids.map((id) => transUnidad.find((x) => x.id === id)).filter(pendienteDeRegistro);
+    if (!pend.length) return;
+    const regs = await registrarVariasTransacciones(transaccionesApi, pend, unidad, transUnidad);
+    await generarPolizasVarias(transaccionesApi, regs, unidad, partidas);
   };
 
   /* Al marcar (no al quitar la marca), si algún proveedor está en una lista
@@ -15852,7 +15912,7 @@ function TransaccionesTab({ unidad, unidades, partidas, partidasApi, transaccion
                 .filter((t) => pendienteDeRegistro(t)).length;
               return sinRegistrar > 0 ? (
                 <Button onClick={registrarSeleccionadas} disabled={registrando}>
-                  {registrando ? "Registrando…" : `Registrar ${sinRegistrar}`}
+                  {registrando ? (typeof registrando === "string" ? registrando : "Registrando…") : `Registrar ${sinRegistrar}`}
                 </Button>
               ) : null;
             })()}
@@ -16325,7 +16385,7 @@ function TransaccionesTab({ unidad, unidades, partidas, partidasApi, transaccion
           filas={[...transUnidad, ...sinVincular].filter((t) => seleccionadas.has(t.id))}
           proveedores={proveedoresApi.rows.filter((p) => p.unidad === unidad)
             .sort((a, b) => String(a.nombre).localeCompare(String(b.nombre)))}
-          proyectos={proyectosUnidad}
+          proyectos={marcadoresProyecto}
           zonas={zonas}
           onCerrar={() => setEditandoMasivo(false)}
           onAplicar={aplicarMasivo}
@@ -17800,21 +17860,13 @@ function ReportePagosTab({ unidad, partidas, transacciones, transaccionesApi, pr
          contra la base y se reintenta si choca. */
       paso = "registrar los borradores";
       const todasUnidad = transacciones.filter((t) => t.unidad_detectada === unidad);
-      const conPoliza = [];
-      for (const t of aRegistrar) conPoliza.push((await registrarTransaccion(transaccionesApi, t, unidad, todasUnidad)) || t);
+      const conPoliza = await registrarVariasTransacciones(transaccionesApi, aRegistrar, unidad, todasUnidad);
 
       /* Una póliza que falla NO detiene el envío: el pago sigue siendo
          correcto y la póliza se rehace desde el detalle. Detener el envío por
          un PDF de expediente sería peor. Se avisa al final cuáles fueron. */
       paso = "generar los REG";
-      for (const t of [...conPoliza, ...aPoliza]) {
-        try {
-          await generarPolizaTransaccion(transaccionesApi, t, unidad, partidas);
-        } catch (err) {
-          console.warn(`REG de ${t.folio_transaccion || t.id}:`, err);
-          polizasFallidas.push(t.folio_transaccion || t.id);
-        }
-      }
+      polizasFallidas.push(...await generarPolizasVarias(transaccionesApi, [...conPoliza, ...aPoliza], unidad, partidas));
 
       paso = "marcar como enviadas";
       const ahora = new Date().toISOString();

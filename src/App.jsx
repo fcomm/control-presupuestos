@@ -402,8 +402,9 @@ const uid = () => {
 // MINOR = feature nueva, PATCH = fix/ajuste menor. Se muestra en el header de
 // la app y debe ir en el nombre del archivo que se comparte (App-v1.5.0.jsx).
 // ----------------------------------------------------------------------
-const APP_VERSION = "3.90.0";
+const APP_VERSION = "3.91.0";
 const CHANGELOG = [
+  { v: "3.91.0", desc: "Cierre de sesion automatico por inactividad (30 minutos) para usuarios que no son administradores. La actividad cuenta en cualquier pestana abierta de la app; un minuto antes aparece un aviso con Seguir conectado. Si la computadora estuvo suspendida mas del limite, al volver se cierra la sesion. Los administradores no tienen limite." },
   { v: "3.90.0", desc: "Escanear y ligar: cada opcion de transaccion muestra el proveedor, y debajo de la lista se ve el proveedor (con SAE) de la transaccion elegida." },
   { v: "3.89.0", desc: "Registrar varias transacciones es mucho mas rapido: primero se asignan todos los folios seguidos (consultando el folio mas alto una sola vez por prefijo y reintentando solo si alguien mas tomo el numero) y despues se generan los REG de 3 en 3. El boton muestra el avance (Folios 12/40, REG 5/40). Aplica a Registrar, a Reportar y a Enviar a Pagos." },
   { v: "3.88.1", desc: "Editar varias transacciones: la lista de Proyecto ofrece las mismas opciones que el formulario individual, incluidos Todos y los marcadores Gral." },
@@ -27284,6 +27285,63 @@ export default function App() {
   return <BoundaryErrores><AppPrincipal /></BoundaryErrores>;
 }
 
+/* v3.91.0: cierre de sesión por inactividad para quien no es administrador.
+   La última actividad se comparte entre pestañas (localStorage): mover el ratón en una
+   cuenta para todas. Un minuto antes avisa con la opción de seguir conectado. Si la
+   computadora estuvo suspendida más tiempo del límite, al volver se cierra en seguida. */
+const AUTO_LOGOUT_MIN = 30;
+const AUTO_LOGOUT_AVISO_SEG = 60;
+const LLAVE_ACTIVIDAD = "ultima-actividad-app";
+function AutoLogout({ activo, desde }) {
+  const [restan, setRestan] = useState(null);   // segundos que faltan, cuando ya se avisa
+  useEffect(() => {
+    if (!activo) { setRestan(null); return; }
+    const limite = AUTO_LOGOUT_MIN * 60 * 1000;
+    // Una actividad guardada de una sesión anterior no cuenta: se toma desde el último inicio de sesión.
+    const inicio = Date.parse(desde || "") || 0;
+    const leer = () => { try { return Math.max(Number(localStorage.getItem(LLAVE_ACTIVIDAD)) || Date.now(), inicio); } catch { return Date.now(); } };
+    let ultimaEscritura = 0;
+    const marcar = () => {
+      const ahora = Date.now();
+      if (ahora - ultimaEscritura < 5000) return;   // no escribir en cada movimiento
+      ultimaEscritura = ahora;
+      try { localStorage.setItem(LLAVE_ACTIVIDAD, String(ahora)); } catch { /* sin almacenamiento */ }
+    };
+    // Al entrar: si la última actividad guardada ya venció, se cierra; si no, cuenta desde ahora.
+    if (Date.now() - leer() > limite) { supabase.auth.signOut(); return; }
+    ultimaEscritura = 0; marcar();
+    const eventos = ["mousemove", "mousedown", "keydown", "wheel", "touchstart", "scroll"];
+    eventos.forEach((e) => window.addEventListener(e, marcar, { passive: true, capture: true }));
+    const revisar = () => {
+      const falta = limite - (Date.now() - leer());
+      if (falta <= 0) { supabase.auth.signOut(); return; }
+      setRestan(falta <= AUTO_LOGOUT_AVISO_SEG * 1000 ? Math.ceil(falta / 1000) : null);
+    };
+    const iv = setInterval(revisar, 1000);
+    document.addEventListener("visibilitychange", revisar);
+    return () => {
+      clearInterval(iv);
+      document.removeEventListener("visibilitychange", revisar);
+      eventos.forEach((e) => window.removeEventListener(e, marcar, { capture: true }));
+    };
+  }, [activo, desde]);
+  if (!activo || restan === null) return null;
+  return (
+    <div style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.45)", zIndex: 5000, display: "flex", alignItems: "center", justifyContent: "center" }}>
+      <div style={{ background: T.panel, border: `1px solid ${T.border}`, borderRadius: 12, padding: "22px 26px", width: "min(420px, 92vw)", textAlign: "center" }}>
+        <div style={{ fontSize: 16, fontWeight: 700, marginBottom: 8 }}>¿Sigues ahí?</div>
+        <div style={{ fontSize: 13, color: T.textDim, marginBottom: 16 }}>
+          Por inactividad, tu sesión se cerrará en <b style={{ color: T.text }}>{restan} s</b>. Lo que no hayas guardado se perderá.
+        </div>
+        <div style={{ display: "flex", gap: 10, justifyContent: "center" }}>
+          <Button onClick={() => { try { localStorage.setItem(LLAVE_ACTIVIDAD, String(Date.now())); } catch { /* */ } setRestan(null); }}>Seguir conectado</Button>
+          <Button variant="ghost" onClick={() => supabase.auth.signOut()}>Cerrar sesión</Button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function AppPrincipal() {
   const { session, recovery, clearRecovery } = useAuth();
   const proyectosApi = useCollection("proyectos");
@@ -27564,6 +27622,7 @@ function AppPrincipal() {
             {TEMA === "oscuro" ? "Tema claro" : "Tema oscuro"}
           </button>
           <Button variant="ghost" onClick={() => supabase.auth.signOut()}>Cerrar sesión</Button>
+          <AutoLogout activo={!!session && !!miPerfil && !miPerfil.es_admin} desde={session?.user?.last_sign_in_at} />
         </div>
       </div>
 

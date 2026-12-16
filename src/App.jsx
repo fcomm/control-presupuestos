@@ -402,8 +402,9 @@ const uid = () => {
 // MINOR = feature nueva, PATCH = fix/ajuste menor. Se muestra en el header de
 // la app y debe ir en el nombre del archivo que se comparte (App-v1.5.0.jsx).
 // ----------------------------------------------------------------------
-const APP_VERSION = "3.93.0";
+const APP_VERSION = "3.94.0";
 const CHANGELOG = [
+  { v: "3.94.0", desc: "Pagos desde PDF: una transferencia que paga varias transacciones del mismo beneficiario (por cuenta o nombre) se reconoce cuando la suma de 2 a 5 pendientes da exacto el importe y es la unica combinacion posible; se marcan todas como Pagadas y cada una recibe su copia del comprobante. Deshacer las regresa todas. Requiere el indice nuevo de comprobantes_pago (unico por comprobante y transaccion)." },
   { v: "3.93.0", desc: "Transaccion: al elegir proveedor, si tiene una sola cuenta bancaria (o una sola en la moneda de la transaccion) se selecciona sola. Tambien si la cuenta se da de alta despues desde el mismo formulario." },
   { v: "3.92.0", desc: "Autorizacion Semanal: el Excel de Transacciones y su vista previa van subordinados a la semana elegida en Pagos de Semana (lunes a viernes, por dia de pago); se quita el rango Desde/Hasta, que no tenia efecto claro." },
   { v: "3.91.0", desc: "Cierre de sesion automatico por inactividad (30 minutos) para usuarios que no son administradores. La actividad cuenta en cualquier pestana abierta de la app; un minuto antes aparece un aviso con Seguir conectado. Si la computadora estuvo suspendida mas del limite, al volver se cierra la sesion. Los administradores no tienen limite." },
@@ -11066,6 +11067,42 @@ function reconocerPagosCP(pagos, { unidad, transacciones, cuentas, proveedores, 
         : `Hay ${pend.length} transacciones pendientes por el mismo importe, de proveedores que no coinciden con el beneficiario. Elige la correcta.`;
       continue;
     }
+    /* v3.94.0: una transferencia que paga VARIAS transacciones del mismo proveedor
+       (p. ej. 6,125 + 2,195 = 8,320). Se busca la combinación de 2 a 5 pendientes del
+       beneficiario (por cuenta o nombre) que sume exacto el importe. Solo si hay UNA. */
+    if (!pend.length) {
+      const delBenef = vigentes.filter((t) => !usados.has(t.id) && t.status !== "Pagado" && mismaMoneda(t.moneda, p.moneda)
+        && r2(t.importe) > 0 && r2(t.importe) < p.importe
+        && (cuentaCoincideCP(p.cuenta_destino, ctasDe(t))
+          || Math.max(nombreCoincideCP(p.beneficiario, t.proveedor), nombreCoincideCP(p.beneficiario, provPorId.get(t.proveedor_id)?.nombre)) >= 0.6))
+        .sort((a, b) => r2(b.importe) - r2(a.importe));
+      if (delBenef.length >= 2 && delBenef.length <= 18) {
+        const combos = [];
+        const meta = Math.round(p.importe * 100);
+        const buscar = (desde, suma, elegidas) => {
+          if (combos.length > 2) return;
+          if (suma === meta && elegidas.length >= 2) { combos.push([...elegidas]); return; }
+          if (elegidas.length >= 5 || suma >= meta) return;
+          for (let j = desde; j < delBenef.length; j++) {
+            elegidas.push(delBenef[j]);
+            buscar(j + 1, suma + Math.round(r2(delBenef[j].importe) * 100), elegidas);
+            elegidas.pop();
+          }
+        };
+        buscar(0, 0, []);
+        if (combos.length === 1) {
+          const ts = combos[0].sort((a, b) => String(a.folio_transaccion).localeCompare(String(b.folio_transaccion)));
+          r.estado = "pagar"; r.t = ts[0]; r.ts = ts;
+          r.por = `suma de ${ts.length} transacciones del mismo beneficiario`;
+          ts.forEach((t) => usados.add(t.id)); continue;
+        }
+        if (combos.length > 1) {
+          r.estado = "revisar";
+          r.motivo = `El importe coincide con la suma de varias combinaciones de transacciones de este beneficiario (p. ej. ${combos[0].map((t) => t.folio_transaccion).join(" + ")}). Revísalo a mano.`;
+          continue;
+        }
+      }
+    }
     const yaPag = unoClaro(pag.filter((c) => c.fuerte && c.dias <= 5));
     if (yaPag) {
       r.estado = "adjuntar"; r.t = yaPag.t; r.motivo = "Ya estaba Pagada: solo se le adjunta el comprobante.";
@@ -11306,7 +11343,14 @@ function ComprobantesPagoPanel({ unidad, transacciones = [], transaccionesApi, c
         if (r.estado === "pagar" || r.estado === "adjuntar") {
           setTrabajando(`Aplicando ${k + 1} de ${plan.length}…`);
           try {
-            r.hecho = await aplicar(r, r.t);
+            if (r.ts?.length > 1) {
+              // Un comprobante para varias: se aplica a cada una (cada una lleva su copia).
+              r.hechos = [];
+              for (const t of r.ts) r.hechos.push({ t, hecho: await aplicar(r, t) });
+              r.hecho = r.hechos[0].hecho;
+            } else {
+              r.hecho = await aplicar(r, r.t);
+            }
             r.estado = r.estado === "pagar" ? "pagado" : "adjuntado";
           } catch (err) {
             r.estado = "error"; r.motivo = err.message || String(err);
@@ -11320,7 +11364,7 @@ function ComprobantesPagoPanel({ unidad, transacciones = [], transaccionesApi, c
       setArchivos([]);
       const n = (e) => resultado.filter((r) => r.estado === e).length;
       let enDrive = "";
-      try { enDrive = await pasarADrive(resultado.filter((r) => r.hecho).map((r) => r.t?.id)); }
+      try { enDrive = await pasarADrive(resultado.filter((r) => r.hecho).flatMap((r) => (r.ts?.length ? r.ts.map((t) => t.id) : [r.t?.id]))); }
       catch (e) { enDrive = ` No se pudo pasar a Drive: ${e.message || e}.`; }
       setAviso({ tono: n("error") ? "red" : "teal",
         texto: `${n("pagado")} marcada(s) como Pagada, ${n("adjuntado")} con comprobante adjuntado, ${n("revisar")} por revisar, `
@@ -11354,16 +11398,19 @@ function ComprobantesPagoPanel({ unidad, transacciones = [], transaccionesApi, c
      del expediente y borra la bitácora (así se puede volver a cargar). */
   const deshacer = async (fila) => {
     const { hecho } = fila;
-    if (!hecho || !confirm(`¿Deshacer ${fila.t?.folio_transaccion || ""}? ${hecho.marcar ? "Vuelve a quedar como no pagada y " : ""}se quita el comprobante que se le adjuntó.`)) return;
+    const lista = fila.hechos?.length ? fila.hechos : (hecho ? [{ t: fila.t, hecho }] : []);
+    if (!lista.length || !confirm(`¿Deshacer ${lista.map((x) => x.t?.folio_transaccion || "").join(", ")}? ${lista.some((x) => x.hecho.marcar) ? "Vuelve(n) a quedar como no pagada(s) y " : ""}se quita el comprobante que se le(s) adjuntó.`)) return;
     setTrabajando("Deshaciendo…");
     try {
-      if (hecho.marcar) await transaccionesApi.update(fila.t.id, hecho.previo);
-      if (hecho.adjId) {
-        const { data } = await supabase.from("adjuntos").select("*").eq("id", hecho.adjId).maybeSingle();
-        if (data) await borrarAdjunto(data);
+      for (const { t, hecho: h } of lista) {
+        if (h.marcar) await transaccionesApi.update(t.id, h.previo);
+        if (h.adjId) {
+          const { data } = await supabase.from("adjuntos").select("*").eq("id", h.adjId).maybeSingle();
+          if (data) await borrarAdjunto(data);
+        }
+        await supabase.from("comprobantes_pago").delete().eq("id", h.logId);
       }
-      await supabase.from("comprobantes_pago").delete().eq("id", hecho.logId);
-      setFilas((fs) => fs.map((f) => f.key === fila.key ? { ...f, estado: "deshecho", hecho: null, motivo: "Se deshizo." } : f));
+      setFilas((fs) => fs.map((f) => f.key === fila.key ? { ...f, estado: "deshecho", hecho: null, hechos: null, motivo: "Se deshizo." } : f));
     } catch (err) {
       alert("No se pudo deshacer: " + (err.message || err));
     } finally {
@@ -11476,9 +11523,16 @@ function ComprobantesPagoPanel({ unidad, transacciones = [], transaccionesApi, c
                       {p.importe ? `${money(p.importe, p.moneda)} ${monedaNorm(p.moneda)}` : "—"}
                     </td>
                     <td style={tdStyle}>
-                      {f.t && f.estado !== "revisar" && (
+                      {f.t && f.estado !== "revisar" && (f.ts?.length > 1 ? (
+                        <div>
+                          {f.ts.map((t) => (
+                            <div key={t.id}><b>{t.folio_transaccion}</b> · {t.proveedor} · <span style={{ fontFamily: T.fontMono }}>{money(t.importe, t.moneda)}</span></div>
+                          ))}
+                          <span style={{ color: T.textFaint }}>por {f.por}</span>
+                        </div>
+                      ) : (
                         <div><b>{f.t.folio_transaccion}</b> · {f.t.proveedor}{f.por ? <span style={{ color: T.textFaint }}> · por {f.por}</span> : null}</div>
-                      )}
+                      ))}
                       {ops && (
                         <select value={eleccion[f.key] || ""} onChange={(ev) => setEleccion((x) => ({ ...x, [f.key]: ev.target.value }))}
                           style={{ ...inputStyle, width: "100%", maxWidth: 460, marginBottom: 4 }}>

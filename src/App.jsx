@@ -48,6 +48,7 @@ import { useCollection } from "./useCollection";
 import { supabase } from "./supabaseClient";
 import { CarpetaDrivePanel, sincronizarCarpetas, companiasConDrive, EscaneoDrivePanel, invocarDrive } from "./modulos/CarpetaDrive";
 import { CorreoProgramacionModal, CorreosConfigPanel, puedeEnviarCorreos } from "./modulos/CorreoProgramacion";
+import { SegurosPanel } from "./modulos/SegurosVehiculos";
 import { esFallaDeCarga, recargarPorVersionNueva } from "./base/recarga";
 
 /* v3.52.0: la base común (tema, formatos, hooks y componentes pequeños) vive en src/base/. */
@@ -402,8 +403,9 @@ const uid = () => {
 // MINOR = feature nueva, PATCH = fix/ajuste menor. Se muestra en el header de
 // la app y debe ir en el nombre del archivo que se comparte (App-v1.5.0.jsx).
 // ----------------------------------------------------------------------
-const APP_VERSION = "3.96.0";
+const APP_VERSION = "3.97.0";
 const CHANGELOG = [
+  { v: "3.97.0", desc: "Vehiculos > Seguros: compara las polizas de un ano con la decision de renovacion del siguiente (Renueva, Alta nueva, No renovar, Por decidir), con KPIs, filtros por compania y estado, decision por unidad o en bloque (y No renovar las sugeridas: fuera de servicio, no encontradas o vendidas), ligar a mano las polizas sin unidad o marcarlas como equipo, importar polizas desde el Excel de la aseguradora (liga por serie o motor) y Listado final en Excel (Resumen, Asegurar, Equipos, No renovar, Por decidir, Polizas sin unidad). Se cargaron las 111 polizas HDI 2026." },
   { v: "3.96.0", desc: "Vehiculos: marca Renovar seguro por ano (columna Seguro, campo en el formulario, filtro en la barra y busqueda por 'renovar'). Se marcaron 69 unidades como Renovar seguro 2027: las 52 de la relacion de polizas y las 17 de la Zona Sur con Actualizacion de vigencia = Si." },
   { v: "3.95.0", desc: "Reporte con Folio mucho mas rapido: el REG solo se rehace si cambio algo que el REG muestra (folio, proveedor, importe, partida, proyecto, status, fecha de pago, etc.); antes cualquier cambio -marcarla enviada o reportada, ligar su carpeta- lo volvia viejo y en cada reenvio se rehacian todos. Las transacciones se marcan como enviadas de una sola vez y las carpetas de Drive se arman de 3 en 3. Requiere 87-poliza-firma.sql." },
   { v: "3.94.0", desc: "Pagos desde PDF: una transferencia que paga varias transacciones del mismo beneficiario (por cuenta o nombre) se reconoce cuando la suma de 2 a 5 pendientes da exacto el importe y es la unica combinacion posible; se marcan todas como Pagadas y cada una recibe su copia del comprobante. Deshacer las regresa todas. Requiere el indice nuevo de comprobantes_pago (unico por comprobante y transaccion)." },
@@ -27062,6 +27064,7 @@ function VehiculosTab({ vehiculos, vehiculosApi, mantenimientos, mantenimientosA
     { id: "dashboard", label: "Dashboard" },
     { id: "flotilla", label: "Flotilla" },
     { id: "mantenimientos", label: "Mantenimientos" },
+    { id: "seguros", label: "Seguros" },
   ];
 
   return (
@@ -27115,6 +27118,9 @@ function VehiculosTab({ vehiculos, vehiculosApi, mantenimientos, mantenimientosA
           expandido={expandido}
           setExpandido={setExpandido}
         />
+      )}
+      {sub === "seguros" && (
+        <SegurosPanel vehiculos={vehiculos} vehiculosApi={vehiculosApi} companiasOpciones={companiasOpciones} ubicaciones={ubicaciones} />
       )}
       {sub === "mantenimientos" && (
         <MantenimientosPanel

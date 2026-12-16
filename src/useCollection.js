@@ -149,6 +149,25 @@ export function useCollection(table, orderBy = "created_at", options = {}) {
     return data;
   }, [table, withAudit, currentUserId, llave]);
 
+  /* v3.95.0: el mismo cambio a varias filas en UNA petición (p. ej. marcar enviadas). */
+  const updateMany = useCallback(async (ids, patch) => {
+    if (!ids.length) return [];
+    let payload = patch;
+    if (withAudit) {
+      const uid = await currentUserId();
+      if (uid) payload = { ...patch, updated_by: uid };
+    }
+    const out = [];
+    for (let i = 0; i < ids.length; i += 200) {
+      const { data, error: err } = await supabase.from(table).update(payload).in(llave, ids.slice(i, i + 200)).select();
+      if (err) { setError(err); throw err; }
+      out.push(...(data || []));
+    }
+    const porId = new Map(out.map((r) => [r[llave], r]));
+    setRows((current) => current.map((r) => porId.get(r[llave]) || r));
+    return out;
+  }, [table, withAudit, currentUserId, llave]);
+
   const remove = useCallback(async (id) => {
     /* v3.39.3: se pide de vuelta lo borrado. Un borrado que las reglas de
        seguridad (RLS) no permiten no da error: simplemente no borra nada. Antes
@@ -168,5 +187,5 @@ export function useCollection(table, orderBy = "created_at", options = {}) {
     setRows((current) => current.filter((r) => !values.includes(r[column])));
   }, [table]);
 
-  return { rows, ready, error, insert, bulkInsert, update, remove, removeWhere };
+  return { rows, ready, error, insert, bulkInsert, update, updateMany, remove, removeWhere };
 }

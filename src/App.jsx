@@ -402,8 +402,9 @@ const uid = () => {
 // MINOR = feature nueva, PATCH = fix/ajuste menor. Se muestra en el header de
 // la app y debe ir en el nombre del archivo que se comparte (App-v1.5.0.jsx).
 // ----------------------------------------------------------------------
-const APP_VERSION = "3.94.0";
+const APP_VERSION = "3.95.0";
 const CHANGELOG = [
+  { v: "3.95.0", desc: "Reporte con Folio mucho mas rapido: el REG solo se rehace si cambio algo que el REG muestra (folio, proveedor, importe, partida, proyecto, status, fecha de pago, etc.); antes cualquier cambio -marcarla enviada o reportada, ligar su carpeta- lo volvia viejo y en cada reenvio se rehacian todos. Las transacciones se marcan como enviadas de una sola vez y las carpetas de Drive se arman de 3 en 3. Requiere 87-poliza-firma.sql." },
   { v: "3.94.0", desc: "Pagos desde PDF: una transferencia que paga varias transacciones del mismo beneficiario (por cuenta o nombre) se reconoce cuando la suma de 2 a 5 pendientes da exacto el importe y es la unica combinacion posible; se marcan todas como Pagadas y cada una recibe su copia del comprobante. Deshacer las regresa todas. Requiere el indice nuevo de comprobantes_pago (unico por comprobante y transaccion)." },
   { v: "3.93.0", desc: "Transaccion: al elegir proveedor, si tiene una sola cuenta bancaria (o una sola en la moneda de la transaccion) se selecciona sola. Tambien si la cuenta se da de alta despues desde el mismo formulario." },
   { v: "3.92.0", desc: "Autorizacion Semanal: el Excel de Transacciones y su vista previa van subordinados a la semana elegida en Pagos de Semana (lunes a viernes, por dia de pago); se quita el rango Desde/Hasta, que no tenia efecto claro." },
@@ -1181,7 +1182,7 @@ async function generarPolizasVarias(transaccionesApi, lista, unidad, partidas, a
    copia vieja borraría lo que acaba de pasar. Fue lo que dejaba transacciones
    con su REG en el expediente pero marcadas como sin REG. */
 const CAMPOS_SISTEMA_TRANSACCION = new Set([
-  "id", "folio_transaccion", "registrada_en", "poliza_generada_en",
+  "id", "folio_transaccion", "registrada_en", "poliza_generada_en", "poliza_firma",
   "enviado_pagos_at", "reportado_at", "drive_folder_id",
   "created_at", "updated_at", "created_by", "updated_by",
   "cancelada_en", "cancelada_por", "motivo_cancelacion", "historial_cancelacion",
@@ -17943,7 +17944,8 @@ function ReportePagosTab({ unidad, partidas, transacciones, transaccionesApi, pr
 
       paso = "marcar como enviadas";
       const ahora = new Date().toISOString();
-      for (const t of trans) await transaccionesApi.update(t.id, { enviado_pagos_at: ahora });
+      // v3.95.0: todas de una vez (antes, una por una).
+      await transaccionesApi.updateMany(trans.map((t) => t.id), { enviado_pagos_at: ahora });
 
       /* max + 1 contra la base, con reintento si otro envío de la misma fecha
          tomó el número entre la consulta y el insert (índice único). */
@@ -22850,7 +22852,7 @@ async function guardarPolizaEnExpediente(transaccionesApi, t, datos) {
     entidad: "transaccion", entidadId: t.id, categoria: "reg",
     unidad: t.unidad_detectada || "SIN-UNIDAD", carpeta,
   });
-  await transaccionesApi.update(t.id, { poliza_generada_en: new Date().toISOString() });
+  await transaccionesApi.update(t.id, { poliza_generada_en: new Date().toISOString(), poliza_firma: firmaPoliza(t) });
 }
 
 /* Genera la póliza de una transacción con los datos que no viven en ella —la
@@ -22892,8 +22894,24 @@ async function generarPolizaTransaccion(transaccionesApi, t, unidad, partidas) {
    navegador que quedó en poliza_generada_en. Sin margen, una póliza recién
    hecha podía declararse vieja a sí misma. Nadie edita un importe y vuelve a
    generar en menos de un minuto sin darse cuenta. */
+/* v3.95.0: firma de lo que el REG muestra. El REG solo está viejo si esto cambió;
+   marcarla enviada, reportada, ligar su carpeta, etc. ya no obliga a rehacerlo.
+   DEBE coincidir con la función firma_poliza() de la base (86/87-poliza-firma.sql). */
+const CAMPOS_FIRMA_POLIZA = ["folio_transaccion", "dia", "unidad_detectada", "smi", "solicitante", "area", "proveedor",
+  "proveedor_id", "concepto_detallado", "moneda", "partida_id", "proyecto", "zona", "categoria", "folio_compra_sae",
+  "folio_factura", "forma_pago", "metodo_pago", "status", "fecha_pago", "referencia_pago", "motivo_cancelacion"];
+function firmaPoliza(t) {
+  return [
+    ...CAMPOS_FIRMA_POLIZA.map((k) => String(t[k] ?? "").trim()),
+    String(Math.round((Number(t.importe) || 0) * 100)),
+    t.cancelada_en ? "C" : "",
+  ].join("|");
+}
 function polizaVieja(t) {
-  if (!t.poliza_generada_en || !t.updated_at) return false;
+  if (!t.poliza_generada_en) return false;
+  if (t.poliza_firma) return firmaPoliza(t) !== t.poliza_firma;
+  // REG anterior a la firma: regla de antes (se rehace una vez y ya queda con firma).
+  if (!t.updated_at) return false;
   return new Date(t.updated_at) - new Date(t.poliza_generada_en) > 60000;
 }
 

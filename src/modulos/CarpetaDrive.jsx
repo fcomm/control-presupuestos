@@ -33,14 +33,20 @@ export function companiasConDrive() {
 
 /* Para el Reporte con Folio: una por una (cada llamada es corta y así se ve
    el avance); las que fallan no detienen las demás. */
-export async function sincronizarCarpetas(ids, alAvanzar) {
+/* v3.95.0: de 3 en 3 (antes una por una). */
+export async function sincronizarCarpetas(ids, alAvanzar, enParalelo = 3) {
   const res = { total: ids.length, hechas: 0, ok: 0, fallas: [] };
-  for (const id of ids) {
-    try { await invocarDrive({ accion: "sincronizar", transaccion_id: id }); res.ok++; }
-    catch (e) { res.fallas.push({ id, error: e.message || String(e) }); }
-    res.hechas++;
-    alAvanzar?.({ ...res });
-  }
+  let i = 0;
+  const trabajador = async () => {
+    while (i < ids.length) {
+      const id = ids[i++];
+      try { await invocarDrive({ accion: "sincronizar", transaccion_id: id }); res.ok++; }
+      catch (e) { res.fallas.push({ id, error: e.message || String(e) }); }
+      res.hechas++;
+      alAvanzar?.({ ...res, fallas: [...res.fallas] });
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(enParalelo, ids.length) }, trabajador));
   return res;
 }
 

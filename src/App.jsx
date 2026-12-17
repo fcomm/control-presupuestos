@@ -403,8 +403,9 @@ const uid = () => {
 // MINOR = feature nueva, PATCH = fix/ajuste menor. Se muestra en el header de
 // la app y debe ir en el nombre del archivo que se comparte (App-v1.5.0.jsx).
 // ----------------------------------------------------------------------
-const APP_VERSION = "3.97.0";
+const APP_VERSION = "3.98.0";
 const CHANGELOG = [
+  { v: "3.98.0", desc: "Vehiculos: se quita por ahora el campo Seguro del formulario, la columna Seguro y su filtro en Flotilla (las marcas de renovacion se conservan y se siguen manejando en la pestana Seguros). Corrige el error al guardar un vehiculo con notas, placas u otro campo vacio (c.notas is null)." },
   { v: "3.97.0", desc: "Vehiculos > Seguros: compara las polizas de un ano con la decision de renovacion del siguiente (Renueva, Alta nueva, No renovar, Por decidir), con KPIs, filtros por compania y estado, decision por unidad o en bloque (y No renovar las sugeridas: fuera de servicio, no encontradas o vendidas), ligar a mano las polizas sin unidad o marcarlas como equipo, importar polizas desde el Excel de la aseguradora (liga por serie o motor) y Listado final en Excel (Resumen, Asegurar, Equipos, No renovar, Por decidir, Polizas sin unidad). Se cargaron las 111 polizas HDI 2026." },
   { v: "3.96.0", desc: "Vehiculos: marca Renovar seguro por ano (columna Seguro, campo en el formulario, filtro en la barra y busqueda por 'renovar'). Se marcaron 69 unidades como Renovar seguro 2027: las 52 de la relacion de polizas y las 17 de la Zona Sur con Actualizacion de vigencia = Si." },
   { v: "3.95.0", desc: "Reporte con Folio mucho mas rapido: el REG solo se rehace si cambio algo que el REG muestra (folio, proveedor, importe, partida, proyecto, status, fecha de pago, etc.); antes cualquier cambio -marcarla enviada o reportada, ligar su carpeta- lo volvia viejo y en cada reenvio se rehacian todos. Las transacciones se marcan como enviadas de una sola vez y las carpetas de Drive se arman de 3 en 3. Requiere 87-poliza-firma.sql." },
@@ -26378,6 +26379,9 @@ const VEH_FORM_VACIO = {
   responsables: [], gps: "", notas: "", seguro_renovar_anio: "",
 };
 
+/* v3.98.0: un campo vacío llega de la base como null; .trim() sobre null tumbaba el guardado. */
+const txtVeh = (s) => String(s ?? "").trim();
+
 function VehiculoModal({ inicial, ubicaciones, proyectosOpciones, companiasOpciones, onGuardar, onClose, perfilesApi, registro }) {
   const [f, setF] = useState({ ...VEH_FORM_VACIO, ...(inicial || {}), anio: inicial && inicial.anio != null ? String(inicial.anio) : "",
     seguro_renovar_anio: inicial && inicial.seguro_renovar_anio != null ? String(inicial.seguro_renovar_anio) : "" });
@@ -26388,29 +26392,28 @@ function VehiculoModal({ inicial, ubicaciones, proyectosOpciones, companiasOpcio
     set("proyectos", f.proyectos.includes(p) ? f.proyectos.filter((x) => x !== p) : [...f.proyectos, p]);
 
   const guardar = async () => {
-    if (!f.no_economico.trim()) { alert("El número económico es obligatorio."); return; }
+    if (!txtVeh(f.no_economico)) { alert("El número económico es obligatorio."); return; }
     setGuardando(true);
     try {
       await onGuardar({
-        no_economico: f.no_economico.trim(),
+        no_economico: txtVeh(f.no_economico),
         compania: f.compania || null,
         proyectos: f.proyectos,
         estatus_administrativo: f.estatus_administrativo || "Activa",
         estatus_funcional: f.estatus_funcional || null,
         estatus_operacional: f.estatus_operacional || null,
         ubicacion: f.ubicacion || null,
-        placas: f.placas.trim() || null,
-        vin: f.vin.trim().toUpperCase() || null,
-        no_motor: f.no_motor.trim() || null,
-        fabricante: f.fabricante.trim() || null,
+        placas: txtVeh(f.placas) || null,
+        vin: txtVeh(f.vin).toUpperCase() || null,
+        no_motor: txtVeh(f.no_motor) || null,
+        fabricante: txtVeh(f.fabricante) || null,
         tipo: f.tipo || null,
-        subtipo: f.subtipo.trim() || null,
-        modelo: f.modelo.trim() || null,
+        subtipo: txtVeh(f.subtipo) || null,
+        modelo: txtVeh(f.modelo) || null,
         anio: f.anio && /^\d{4}$/.test(f.anio) ? Number(f.anio) : null,
         responsables: f.responsables,
         gps: f.gps || null,
-        notas: f.notas.trim() || null,
-        seguro_renovar_anio: f.seguro_renovar_anio ? Number(f.seguro_renovar_anio) : null,
+        notas: txtVeh(f.notas) || null,
       });
       onClose();
     } catch (err) {
@@ -26459,15 +26462,6 @@ function VehiculoModal({ inicial, ubicaciones, proyectosOpciones, companiasOpcio
           <Select value={f.ubicacion} onChange={(e) => set("ubicacion", e.target.value)}>
             <option value="">— Sin dato —</option>
             {ubicaciones.map((u) => <option key={u.codigo} value={u.codigo}>{u.codigo} · {u.nombre}</option>)}
-          </Select>
-        </Field>
-        <Field label="Seguro">
-          <Select value={f.seguro_renovar_anio} onChange={(e) => set("seguro_renovar_anio", e.target.value)}>
-            <option value="">— Sin renovación —</option>
-            {[...new Set([new Date().getFullYear(), new Date().getFullYear() + 1, new Date().getFullYear() + 2,
-              ...(f.seguro_renovar_anio ? [Number(f.seguro_renovar_anio)] : [])])].sort().map((a) => (
-              <option key={a} value={String(a)}>Renovar seguro {a}</option>
-            ))}
           </Select>
         </Field>
         <Field label="Placas">
@@ -26667,7 +26661,6 @@ const COLUMNAS_VEHICULOS = [
   { key: "fabricante", label: "Fabricante" },
   { key: "modelo", label: "Modelo" },
   { key: "anio", label: "Año" },
-  { key: "seguro", label: "Seguro" },
   { key: "placas", label: "Placas" },
   { key: "vin", label: "VIN" },
   { key: "no_motor", label: "No. Motor" },
@@ -27015,9 +27008,7 @@ function VehiculosTab({ vehiculos, vehiculosApi, mantenimientos, mantenimientosA
   const [admin, setAdmin] = useSessionSetState("veh:f:admin", ["Activa"]);
   const [tipos, setTipos] = useSessionSetState("veh:f:tipos", []);
   const [proyectos, setProyectos] = useSessionSetState("veh:f:proyectos", []);
-  const [seguro, setSeguro] = useSessionSetState("veh:f:seguro", []);
   const [expandido, setExpandido] = useState(null);
-  const seguroOpciones = useMemo(() => [...new Set(vehiculos.map(etiquetaSeguroVeh))].sort(), [vehiculos]);
 
   // Solo las compañías que este usuario tiene permitido ver. Si no tiene
   // restricción, ve las 5 (incluidas IZ2 y JEF, que no existen en el selector
@@ -27041,9 +27032,9 @@ function VehiculosTab({ vehiculos, vehiculosApi, mantenimientos, mantenimientosA
   const filtrados = useMemo(
     () => filtrarVehiculos(vehiculos, {
       companias: [...companias], ubicaciones: [...ubics], funcional: [...funcional],
-      admin: [...admin], tipos: [...tipos], proyectos: [...proyectos], seguro: [...seguro],
+      admin: [...admin], tipos: [...tipos], proyectos: [...proyectos],
     }),
-    [vehiculos, companias, ubics, funcional, admin, tipos, proyectos, seguro]
+    [vehiculos, companias, ubics, funcional, admin, tipos, proyectos]
   );
 
   const idsFiltrados = useMemo(() => new Set(filtrados.map((v) => v.id)), [filtrados]);
@@ -27095,7 +27086,6 @@ function VehiculosTab({ vehiculos, vehiculosApi, mantenimientos, mantenimientosA
         <MultiSelect opciones={VEH_TIPOS} seleccionados={[...tipos]} onChange={(v) => setTipos(new Set(v))} todosLabel="Todos los tipos" unidadLabel=" tipos" />
         <MultiSelect opciones={VEH_EST_FUNCIONAL} seleccionados={[...funcional]} onChange={(v) => setFuncional(new Set(v))} todosLabel="Todo est. funcional" unidadLabel=" estatus" />
         <MultiSelect opciones={VEH_EST_ADMIN} seleccionados={[...admin]} onChange={(v) => setAdmin(new Set(v))} todosLabel="Todo est. admin." unidadLabel=" estatus" />
-        <MultiSelect opciones={seguroOpciones} seleccionados={[...seguro]} onChange={(v) => setSeguro(new Set(v))} todosLabel="Todo seguro" unidadLabel=" opciones" />
       </div>
 
       {sub === "dashboard" && (

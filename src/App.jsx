@@ -403,8 +403,9 @@ const uid = () => {
 // MINOR = feature nueva, PATCH = fix/ajuste menor. Se muestra en el header de
 // la app y debe ir en el nombre del archivo que se comparte (App-v1.5.0.jsx).
 // ----------------------------------------------------------------------
-const APP_VERSION = "3.103.0";
+const APP_VERSION = "3.104.0";
 const CHANGELOG = [
+  { v: "3.104.0", desc: "Vehículos: texto predictivo en el diálogo del vehículo (fabricante, modelo según el fabricante, subtipo, edo. de placas, tipo de carga, uso, adaptaciones y actividad) con los valores que ya existen en la base." },
   { v: "3.103.0", desc: "Vehículos: un solo listado con la renovación de seguro 2027 por unidad (Renovar / No renovar / Sin definir) — columna editable en Flotilla, filtro, Agrupar por, formulario y Excel." },
   { v: "3.102.0", desc: "Vehículos: listado único con la relación de detalle 2027 — nuevos campos Edo. placas, combustible, adaptaciones, tipo de carga, uso y actividad en el formulario, columnas de Flotilla y Agrupar por." },
   { v: "3.101.0", desc: "Vehiculos: las columnas de Flotilla, Mantenimientos y Seguros se pueden ajustar de ancho arrastrando el borde del encabezado; el ancho se recuerda en este navegador." },
@@ -26401,12 +26402,41 @@ const VEH_FORM_VACIO = {
 /* v3.98.0: un campo vacío llega de la base como null; .trim() sobre null tumbaba el guardado. */
 const txtVeh = (s) => String(s ?? "").trim();
 
-function VehiculoModal({ inicial, ubicaciones, proyectosOpciones, companiasOpciones, onGuardar, onClose, perfilesApi, registro }) {
+/* v3.104.0: texto predictivo en el diálogo del vehículo con los valores que ya existen en la base.
+   Junta variantes que solo difieren en mayúsculas/espacios y propone la escritura más usada. */
+function valoresVeh(vehiculos, campo, filtro) {
+  const m = new Map();
+  (vehiculos || []).forEach((v) => {
+    if (filtro && !filtro(v)) return;
+    const s = String(v[campo] ?? "").trim().replace(/\s+/g, " ");
+    if (!s) return;
+    const k = s.toUpperCase();
+    if (!m.has(k)) m.set(k, new Map());
+    const vs = m.get(k); vs.set(s, (vs.get(s) || 0) + 1);
+  });
+  return [...m.values()].map((vs) => [...vs.entries()].sort((a, b) => b[1] - a[1])[0][0]).sort((a, b) => a.localeCompare(b, "es"));
+}
+
+function VehiculoModal({ inicial, ubicaciones, proyectosOpciones, companiasOpciones, onGuardar, onClose, perfilesApi, registro, todos = [] }) {
   const [f, setF] = useState({ ...VEH_FORM_VACIO, ...(inicial || {}), anio: inicial && inicial.anio != null ? String(inicial.anio) : "",
     seguro_renovar_anio: inicial && inicial.seguro_renovar_anio != null ? String(inicial.seguro_renovar_anio) : "",
     _seguro: inicial ? estadoSeguroVeh(inicial) : "" });
   const [guardando, setGuardando] = useState(false);
   const set = (k, v) => setF((prev) => ({ ...prev, [k]: v }));
+  const sug = useMemo(() => {
+    const o = {};
+    ["fabricante", "subtipo", "placas_estado", "tipo_carga", "uso", "adaptaciones", "actividad"].forEach((c) => { o[c] = valoresVeh(todos, c); });
+    o.modeloTodos = valoresVeh(todos, "modelo");
+    return o;
+  }, [todos]);
+  // Modelos: si ya hay fabricante, primero los de ese fabricante.
+  const modelosSug = useMemo(() => {
+    const fab = txtVeh(f.fabricante).toUpperCase();
+    if (!fab) return sug.modeloTodos;
+    const deFab = valoresVeh(todos, "modelo", (v) => txtVeh(v.fabricante).toUpperCase() === fab);
+    return deFab.length ? deFab : sug.modeloTodos;
+  }, [f.fabricante, todos, sug]);
+  const lista = (id, valores) => <datalist id={id}>{valores.map((x) => <option key={x} value={x} />)}</datalist>;
 
   const toggleProyecto = (p) =>
     set("proyectos", f.proyectos.includes(p) ? f.proyectos.filter((x) => x !== p) : [...f.proyectos, p]);
@@ -26495,7 +26525,7 @@ function VehiculoModal({ inicial, ubicaciones, proyectosOpciones, companiasOpcio
           <TextInput value={f.placas} onChange={(e) => set("placas", e.target.value)} />
         </Field>
         <Field label="Estado de placas">
-          <TextInput value={f.placas_estado} onChange={(e) => set("placas_estado", e.target.value)} placeholder="VER" />
+          <TextInput value={f.placas_estado} onChange={(e) => set("placas_estado", e.target.value)} placeholder="VER" list="veh-sug-placas_estado" autoComplete="off" />
         </Field>
         <Field label="VIN">
           <TextInput value={f.vin} onChange={(e) => set("vin", e.target.value)} />
@@ -26504,7 +26534,7 @@ function VehiculoModal({ inicial, ubicaciones, proyectosOpciones, companiasOpcio
           <TextInput value={f.no_motor} onChange={(e) => set("no_motor", e.target.value)} />
         </Field>
         <Field label="Fabricante">
-          <TextInput value={f.fabricante} onChange={(e) => set("fabricante", e.target.value)} placeholder="Toyota" />
+          <TextInput value={f.fabricante} onChange={(e) => set("fabricante", e.target.value)} placeholder="Toyota" list="veh-sug-fabricante" autoComplete="off" />
         </Field>
         <Field label="Tipo">
           <Select value={f.tipo} onChange={(e) => set("tipo", e.target.value)}>
@@ -26513,10 +26543,10 @@ function VehiculoModal({ inicial, ubicaciones, proyectosOpciones, companiasOpcio
           </Select>
         </Field>
         <Field label="Subtipo">
-          <TextInput value={f.subtipo} onChange={(e) => set("subtipo", e.target.value)} placeholder="Plataforma" />
+          <TextInput value={f.subtipo} onChange={(e) => set("subtipo", e.target.value)} placeholder="Plataforma" list="veh-sug-subtipo" autoComplete="off" />
         </Field>
         <Field label="Modelo">
-          <TextInput value={f.modelo} onChange={(e) => set("modelo", e.target.value)} placeholder="Hilux Doble Cabina" />
+          <TextInput value={f.modelo} onChange={(e) => set("modelo", e.target.value)} placeholder="Hilux Doble Cabina" list="veh-sug-modelo" autoComplete="off" />
         </Field>
         <Field label="Año">
           <TextInput value={f.anio} onChange={(e) => set("anio", e.target.value.replace(/\D/g, "").slice(0, 4))} placeholder="2019" />
@@ -26542,19 +26572,19 @@ function VehiculoModal({ inicial, ubicaciones, proyectosOpciones, companiasOpcio
           </Select>
         </Field>
         <Field label="Tipo de carga">
-          <TextInput value={f.tipo_carga} onChange={(e) => set("tipo_carga", e.target.value)} placeholder="Normal / Materiales peligrosos" />
+          <TextInput value={f.tipo_carga} onChange={(e) => set("tipo_carga", e.target.value)} placeholder="Normal / Materiales peligrosos" list="veh-sug-tipo_carga" autoComplete="off" />
         </Field>
         <Field label="Uso">
-          <TextInput value={f.uso} onChange={(e) => set("uso", e.target.value)} placeholder="Carga comercial" />
+          <TextInput value={f.uso} onChange={(e) => set("uso", e.target.value)} placeholder="Carga comercial" list="veh-sug-uso" autoComplete="off" />
         </Field>
       </div>
 
       <div style={{ marginTop: 14, display: "grid", gridTemplateColumns: "1fr 1fr", gap: 14 }}>
         <Field label="Adaptaciones">
-          <TextInput value={f.adaptaciones} onChange={(e) => set("adaptaciones", e.target.value)} placeholder="Plataforma con barandales" />
+          <TextInput value={f.adaptaciones} onChange={(e) => set("adaptaciones", e.target.value)} placeholder="Plataforma con barandales" list="veh-sug-adaptaciones" autoComplete="off" />
         </Field>
         <Field label="Actividad">
-          <TextInput value={f.actividad} onChange={(e) => set("actividad", e.target.value)} placeholder="Movimientos diversos" />
+          <TextInput value={f.actividad} onChange={(e) => set("actividad", e.target.value)} placeholder="Movimientos diversos" list="veh-sug-actividad" autoComplete="off" />
         </Field>
       </div>
 
@@ -26583,6 +26613,8 @@ function VehiculoModal({ inicial, ubicaciones, proyectosOpciones, companiasOpcio
         </Field>
       </div>
 
+      {["fabricante", "subtipo", "placas_estado", "tipo_carga", "uso", "adaptaciones", "actividad"].map((c) => <React.Fragment key={c}>{lista(`veh-sug-${c}`, sug[c])}</React.Fragment>)}
+      {lista("veh-sug-modelo", modelosSug)}
       {registro && <div style={{ marginTop: 14 }}><AutoriaCaption record={registro} perfilesApi={perfilesApi} /></div>}
 
       <div style={{ display: "flex", justifyContent: "flex-end", gap: 10, marginTop: 20 }}>
@@ -26796,7 +26828,7 @@ async function exportarExcelVehiculos({ titulo, archivo, columnas, filas, grupos
   descargarBlob(new Blob([buf], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }), archivo);
 }
 
-function FlotillaPanel({ vehiculos, vehiculosApi, mantenimientos, ubicaciones, proyectosOpciones, companiasOpciones, perfilesApi, expandido, setExpandido }) {
+function FlotillaPanel({ vehiculos, todosVehiculos, vehiculosApi, mantenimientos, ubicaciones, proyectosOpciones, companiasOpciones, perfilesApi, expandido, setExpandido }) {
   const [busqueda, setBusqueda] = useSessionState("veh:busqueda", "");
   const [sort, setSort] = usePrefState("pref-veh-sort", { key: "no_economico", dir: "asc" }, sanearSort(["no_economico","compania","estatus_funcional","estatus_operacional","estatus_administrativo","ubicacion","placas","vin","marca","modelo","anio","tipo"]));
   const [editando, setEditando] = useState(null); // objeto vehículo, o {} para nuevo
@@ -27030,6 +27062,7 @@ function FlotillaPanel({ vehiculos, vehiculosApi, mantenimientos, ubicaciones, p
           proyectosOpciones={proyectosOpciones}
           companiasOpciones={companiasOpciones}
           perfilesApi={perfilesApi}
+          todos={todosVehiculos || vehiculos}
           onGuardar={guardar}
           onClose={() => setEditando(null)}
         />
@@ -27321,6 +27354,7 @@ function VehiculosTab({ vehiculos, vehiculosApi, mantenimientos, mantenimientosA
       {sub === "flotilla" && (
         <FlotillaPanel
           vehiculos={filtrados}
+          todosVehiculos={vehiculos}
           vehiculosApi={vehiculosApi}
           mantenimientos={mttosFiltrados}
           ubicaciones={ubicaciones}

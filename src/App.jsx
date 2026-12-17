@@ -403,8 +403,10 @@ const uid = () => {
 // MINOR = feature nueva, PATCH = fix/ajuste menor. Se muestra en el header de
 // la app y debe ir en el nombre del archivo que se comparte (App-v1.5.0.jsx).
 // ----------------------------------------------------------------------
-const APP_VERSION = "3.101.0";
+const APP_VERSION = "3.103.0";
 const CHANGELOG = [
+  { v: "3.103.0", desc: "Vehículos: un solo listado con la renovación de seguro 2027 por unidad (Renovar / No renovar / Sin definir) — columna editable en Flotilla, filtro, Agrupar por, formulario y Excel." },
+  { v: "3.102.0", desc: "Vehículos: listado único con la relación de detalle 2027 — nuevos campos Edo. placas, combustible, adaptaciones, tipo de carga, uso y actividad en el formulario, columnas de Flotilla y Agrupar por." },
   { v: "3.101.0", desc: "Vehiculos: las columnas de Flotilla, Mantenimientos y Seguros se pueden ajustar de ancho arrastrando el borde del encabezado; el ancho se recuerda en este navegador." },
   { v: "3.100.0", desc: "Vehiculos: boton Exportar Excel en Flotilla y Mantenimientos. Sale lo que se ve: mismos filtros y busqueda, columnas visibles y orden; si la tabla esta agrupada, las columnas del agrupamiento van primero y las filas quedan ordenadas por grupo. Con autofiltro y encabezado fijo." },
   { v: "3.99.0", desc: "Vehiculos: Agrupar por (hasta 3 niveles, con subtotales y Contraer todo) en las tablas de Flotilla (compania, ubicacion, estatus, tipo, subtipo, fabricante, modelo, ano, proyectos), Mantenimientos (vehiculo, compania, zona, ano, tipo, estatus, proveedor; con suma de costo) y Seguros (compania, estado, ubicacion, estatus, tipo, fabricante; con suma de prima). El paginador de Flotilla queda debajo de la tabla (aparecia dentro del detalle de SMI)." },
@@ -26072,8 +26074,20 @@ function LoginScreen() {
    TAB: VEHÍCULOS  (flotilla + mantenimientos + dashboard)
 ---------------------------------------------------------------------- */
 
-/* v3.96.0: marca de renovación de seguro (seguro_renovar_anio). */
-const etiquetaSeguroVeh = (v) => (v.seguro_renovar_anio ? `Renovar seguro ${v.seguro_renovar_anio}` : "Sin renovación");
+/* v3.96.0: marca de renovación de seguro (seguro_renovar_anio).
+   v3.103.0: un solo campo por unidad para la renovación del año objetivo: Renovar / No renovar / Sin definir
+   (columnas seguro_renovar_anio y seguro_no_renovar_anio, las mismas que usa Vehículos › Seguros). */
+const SEGURO_ANIO_OBJ = 2027;
+const SEG_OPCIONES = [`Renovar ${SEGURO_ANIO_OBJ}`, `No renovar ${SEGURO_ANIO_OBJ}`, "Sin definir"];
+const estadoSeguroVeh = (v) => (v.seguro_renovar_anio === SEGURO_ANIO_OBJ ? "renovar" : v.seguro_no_renovar_anio === SEGURO_ANIO_OBJ ? "no_renovar" : "");
+const etiquetaSeguroVeh = (v) => {
+  const e = estadoSeguroVeh(v);
+  return e === "renovar" ? SEG_OPCIONES[0] : e === "no_renovar" ? SEG_OPCIONES[1] : SEG_OPCIONES[2];
+};
+const patchSeguroVeh = (v, estado) => ({
+  seguro_renovar_anio: estado === "renovar" ? SEGURO_ANIO_OBJ : (v.seguro_renovar_anio === SEGURO_ANIO_OBJ ? null : v.seguro_renovar_anio ?? null),
+  seguro_no_renovar_anio: estado === "no_renovar" ? SEGURO_ANIO_OBJ : (v.seguro_no_renovar_anio === SEGURO_ANIO_OBJ ? null : v.seguro_no_renovar_anio ?? null),
+});
 
 // Devuelve los vehículos ya filtrados por la barra de filtros compartida.
 function filtrarVehiculos(vehiculos, f) {
@@ -26099,7 +26113,8 @@ function coincideBusqueda(v, q) {
   const t = q.toLowerCase();
   const campos = [
     v.no_economico, v.placas, v.vin, v.no_motor, v.fabricante,
-    v.tipo, v.subtipo, v.modelo, v.notas, v.compania, v.seguro_renovar_anio ? etiquetaSeguroVeh(v) : null,
+    v.tipo, v.subtipo, v.modelo, v.notas, v.compania, estadoSeguroVeh(v) ? etiquetaSeguroVeh(v) : null,
+    v.combustible, v.adaptaciones, v.actividad, v.uso, v.tipo_carga,
     ...(v.responsables || []), ...(v.proyectos || []),
   ];
   return campos.some((c) => c && String(c).toLowerCase().includes(t));
@@ -26379,7 +26394,8 @@ const VEH_FORM_VACIO = {
   no_economico: "", compania: "", proyectos: [], estatus_administrativo: "Activa",
   estatus_funcional: "", estatus_operacional: "", ubicacion: "", placas: "", vin: "",
   no_motor: "", fabricante: "", tipo: "", subtipo: "", modelo: "", anio: "",
-  responsables: [], gps: "", notas: "", seguro_renovar_anio: "",
+  responsables: [], gps: "", notas: "", seguro_renovar_anio: "", _seguro: "",
+  placas_estado: "", combustible: "", adaptaciones: "", tipo_carga: "", uso: "", actividad: "",
 };
 
 /* v3.98.0: un campo vacío llega de la base como null; .trim() sobre null tumbaba el guardado. */
@@ -26387,7 +26403,8 @@ const txtVeh = (s) => String(s ?? "").trim();
 
 function VehiculoModal({ inicial, ubicaciones, proyectosOpciones, companiasOpciones, onGuardar, onClose, perfilesApi, registro }) {
   const [f, setF] = useState({ ...VEH_FORM_VACIO, ...(inicial || {}), anio: inicial && inicial.anio != null ? String(inicial.anio) : "",
-    seguro_renovar_anio: inicial && inicial.seguro_renovar_anio != null ? String(inicial.seguro_renovar_anio) : "" });
+    seguro_renovar_anio: inicial && inicial.seguro_renovar_anio != null ? String(inicial.seguro_renovar_anio) : "",
+    _seguro: inicial ? estadoSeguroVeh(inicial) : "" });
   const [guardando, setGuardando] = useState(false);
   const set = (k, v) => setF((prev) => ({ ...prev, [k]: v }));
 
@@ -26417,6 +26434,13 @@ function VehiculoModal({ inicial, ubicaciones, proyectosOpciones, companiasOpcio
         responsables: f.responsables,
         gps: f.gps || null,
         notas: txtVeh(f.notas) || null,
+        placas_estado: txtVeh(f.placas_estado) || null,
+        combustible: txtVeh(f.combustible) || null,
+        adaptaciones: txtVeh(f.adaptaciones) || null,
+        tipo_carga: txtVeh(f.tipo_carga) || null,
+        uso: txtVeh(f.uso) || null,
+        actividad: txtVeh(f.actividad) || null,
+        ...patchSeguroVeh(inicial || {}, f._seguro),
       });
       onClose();
     } catch (err) {
@@ -26470,6 +26494,9 @@ function VehiculoModal({ inicial, ubicaciones, proyectosOpciones, companiasOpcio
         <Field label="Placas">
           <TextInput value={f.placas} onChange={(e) => set("placas", e.target.value)} />
         </Field>
+        <Field label="Estado de placas">
+          <TextInput value={f.placas_estado} onChange={(e) => set("placas_estado", e.target.value)} placeholder="VER" />
+        </Field>
         <Field label="VIN">
           <TextInput value={f.vin} onChange={(e) => set("vin", e.target.value)} />
         </Field>
@@ -26499,6 +26526,35 @@ function VehiculoModal({ inicial, ubicaciones, proyectosOpciones, companiasOpcio
             <option value="">— Sin GPS —</option>
             {VEH_GPS.map((g) => <option key={g} value={g}>{g}</option>)}
           </Select>
+        </Field>
+        <Field label="Combustible">
+          <Select value={f.combustible || ""} onChange={(e) => set("combustible", e.target.value)}>
+            <option value="">— Sin dato —</option>
+            {["Gasolina", "Diesel", "Gas", "Eléctrico", "Híbrido"].concat(f.combustible && !["Gasolina", "Diesel", "Gas", "Eléctrico", "Híbrido"].includes(f.combustible) ? [f.combustible] : [])
+              .map((c) => <option key={c} value={c}>{c}</option>)}
+          </Select>
+        </Field>
+        <Field label={`Seguro ${SEGURO_ANIO_OBJ}`}>
+          <Select value={f._seguro} onChange={(e) => set("_seguro", e.target.value)}>
+            <option value="">Sin definir</option>
+            <option value="renovar">Renovar</option>
+            <option value="no_renovar">No renovar</option>
+          </Select>
+        </Field>
+        <Field label="Tipo de carga">
+          <TextInput value={f.tipo_carga} onChange={(e) => set("tipo_carga", e.target.value)} placeholder="Normal / Materiales peligrosos" />
+        </Field>
+        <Field label="Uso">
+          <TextInput value={f.uso} onChange={(e) => set("uso", e.target.value)} placeholder="Carga comercial" />
+        </Field>
+      </div>
+
+      <div style={{ marginTop: 14, display: "grid", gridTemplateColumns: "1fr 1fr", gap: 14 }}>
+        <Field label="Adaptaciones">
+          <TextInput value={f.adaptaciones} onChange={(e) => set("adaptaciones", e.target.value)} placeholder="Plataforma con barandales" />
+        </Field>
+        <Field label="Actividad">
+          <TextInput value={f.actividad} onChange={(e) => set("actividad", e.target.value)} placeholder="Movimientos diversos" />
         </Field>
       </div>
 
@@ -26664,9 +26720,16 @@ const COLUMNAS_VEHICULOS = [
   { key: "fabricante", label: "Fabricante" },
   { key: "modelo", label: "Modelo" },
   { key: "anio", label: "Año" },
+  { key: "seguro", label: `Seguro ${SEGURO_ANIO_OBJ}` },
   { key: "placas", label: "Placas" },
+  { key: "placas_estado", label: "Edo. Placas" },
   { key: "vin", label: "VIN" },
   { key: "no_motor", label: "No. Motor" },
+  { key: "combustible", label: "Combustible" },
+  { key: "adaptaciones", label: "Adaptaciones" },
+  { key: "tipo_carga", label: "Tipo de carga" },
+  { key: "uso", label: "Uso" },
+  { key: "actividad", label: "Actividad" },
   { key: "gps", label: "GPS" },
   { key: "responsables", label: "Responsables" },
   { key: "smi", label: "SMI abiertas" },
@@ -26686,6 +26749,11 @@ const VEH_GRUPOS = [
   { value: "modelo", label: "Modelo" },
   { value: "anio", label: "Año" },
   { value: "_proyectos", label: "Proyectos" },
+  { value: "_seguro", label: `Seguro ${SEGURO_ANIO_OBJ}` },
+  { value: "combustible", label: "Combustible" },
+  { value: "tipo_carga", label: "Tipo de carga" },
+  { value: "uso", label: "Uso" },
+  { value: "actividad", label: "Actividad" },
 ];
 const MTTO_GRUPOS = [
   { value: "_eco", label: "Vehículo" },
@@ -26754,7 +26822,7 @@ function FlotillaPanel({ vehiculos, vehiculosApi, mantenimientos, ubicaciones, p
       ubicacion: (v) => nombreUbic(v.ubicacion) || "",
       smi: (v) => (smiPorVehiculo[v.id] || []).filter((m) => m.estatus === "Solicitado" || m.estatus === "En proceso").length,
       anio: (v) => v.anio || 0,
-      seguro: (v) => v.seguro_renovar_anio || 0,
+      seguro: (v) => ({ renovar: 1, no_renovar: 2 }[estadoSeguroVeh(v)] || 3),
     });
   }, [vehiculos, busqueda, sort, smiPorVehiculo, ubicaciones]);
 
@@ -26780,8 +26848,27 @@ function FlotillaPanel({ vehiculos, vehiculosApi, mantenimientos, ubicaciones, p
         return v.estatus_funcional ? <Pill tone={tonoFuncional(v.estatus_funcional)}>{v.estatus_funcional}</Pill> : <span style={{ color: T.textFaint }}>—</span>;
       case "estatus_administrativo":
         return <Pill tone={tonoAdmin(v.estatus_administrativo)}>{v.estatus_administrativo}</Pill>;
-      case "seguro":
-        return v.seguro_renovar_anio ? <Pill tone="teal">Renovar {v.seguro_renovar_anio}</Pill> : <span style={{ color: T.textFaint }}>—</span>;
+      case "seguro": {
+        const e = estadoSeguroVeh(v);
+        const color = e === "renovar" ? T.teal : e === "no_renovar" ? T.red : T.amber;
+        return (
+          <select
+            value={e}
+            onClick={(ev) => ev.stopPropagation()}
+            onChange={(ev) => {
+              const nuevo = ev.target.value;
+              vehiculosApi.update(v.id, patchSeguroVeh(v, nuevo)).catch((err) => alert("No se pudo guardar: " + (err.message || err)));
+            }}
+            title={`Renovación de seguro ${SEGURO_ANIO_OBJ}`}
+            style={{ width: "100%", background: "transparent", color, border: `1px solid ${color}55`, borderRadius: 6,
+                     padding: "2px 4px", fontSize: 11.5, fontWeight: 600, fontFamily: T.fontUI, cursor: "pointer" }}
+          >
+            <option value="renovar">Renovar</option>
+            <option value="no_renovar">No renovar</option>
+            <option value="">Sin definir</option>
+          </select>
+        );
+      }
       case "ubicacion":
         return v.ubicacion ? nombreUbic(v.ubicacion) : <span style={{ color: T.textFaint }}>—</span>;
       case "responsables":
@@ -26800,7 +26887,7 @@ function FlotillaPanel({ vehiculos, vehiculosApi, mantenimientos, ubicaciones, p
   };
 
   const agrupadoVeh = useMemo(() => (groupBys.length
-    ? agruparRows(filas.map((v) => ({ ...v, _ubic: nombreUbic(v.ubicacion) || "", _proyectos: (v.proyectos || []).join(", ") })), groupBys, "_ninguno")
+    ? agruparRows(filas.map((v) => ({ ...v, _ubic: nombreUbic(v.ubicacion) || "", _proyectos: (v.proyectos || []).join(", "), _seguro: etiquetaSeguroVeh(v) })), groupBys, "_ninguno")
     : null), [filas, groupBys, ubicaciones]);
   const pagVeh = usePaginacion("vehiculos", filas, { agrupado: agrupadoVeh, reinicio: [busqueda, sort, filas.length, groupBys] });
   const renderFilaVeh = (v, depth, n) => {
@@ -26891,12 +26978,12 @@ function FlotillaPanel({ vehiculos, vehiculosApi, mantenimientos, ubicaciones, p
         <Button variant="ghost" disabled={!filas.length} onClick={() => {
           const smiAbiertas = (v) => (smiPorVehiculo[v.id] || []).filter((m) => m.estatus === "Solicitado" || m.estatus === "En proceso").length;
           const valor = (v, k) => (k === "proyectos" ? (v.proyectos || []).join(", ") : k === "responsables" ? (v.responsables || []).join(", ")
-            : k === "ubicacion" ? nombreUbic(v.ubicacion) || "" : k === "smi" ? smiAbiertas(v) : v[k]);
+            : k === "ubicacion" ? nombreUbic(v.ubicacion) || "" : k === "smi" ? smiAbiertas(v) : k === "seguro" ? etiquetaSeguroVeh(v) : v[k]);
           exportarExcelVehiculos({
             titulo: "Flotilla", archivo: `Flotilla ${hoyLocalISO()}.xlsx`, filas,
             columnas: visible.map((c) => ({ header: c.label, valor: (v) => valor(v, c.key), ancho: c.key === "notas" ? 40 : c.key === "vin" ? 22 : 15 })),
             grupos: groupBys, etiquetasGrupo: Object.fromEntries(VEH_GRUPOS.map((o) => [o.value, o.label])),
-            valorGrupo: (v, k) => (k === "_ubic" ? nombreUbic(v.ubicacion) || "" : k === "_proyectos" ? (v.proyectos || []).join(", ") : v[k]),
+            valorGrupo: (v, k) => (k === "_ubic" ? nombreUbic(v.ubicacion) || "" : k === "_proyectos" ? (v.proyectos || []).join(", ") : k === "_seguro" ? etiquetaSeguroVeh(v) : v[k]),
           }).catch((e) => alert("No se pudo exportar: " + (e.message || e)));
         }}>Exportar Excel</Button>
         <Button onClick={() => setEditando({})}>Nuevo vehículo</Button>
@@ -27140,6 +27227,7 @@ function VehiculosTab({ vehiculos, vehiculosApi, mantenimientos, mantenimientosA
   const [funcional, setFuncional] = useSessionSetState("veh:f:funcional", []);
   const [admin, setAdmin] = useSessionSetState("veh:f:admin", ["Activa"]);
   const [tipos, setTipos] = useSessionSetState("veh:f:tipos", []);
+  const [seguroF, setSeguroF] = useSessionSetState("veh:f:seguro", []);
   const [proyectos, setProyectos] = useSessionSetState("veh:f:proyectos", []);
   const [expandido, setExpandido] = useState(null);
 
@@ -27165,9 +27253,9 @@ function VehiculosTab({ vehiculos, vehiculosApi, mantenimientos, mantenimientosA
   const filtrados = useMemo(
     () => filtrarVehiculos(vehiculos, {
       companias: [...companias], ubicaciones: [...ubics], funcional: [...funcional],
-      admin: [...admin], tipos: [...tipos], proyectos: [...proyectos],
+      admin: [...admin], tipos: [...tipos], proyectos: [...proyectos], seguro: [...seguroF],
     }),
-    [vehiculos, companias, ubics, funcional, admin, tipos, proyectos]
+    [vehiculos, companias, ubics, funcional, admin, tipos, proyectos, seguroF]
   );
 
   const idsFiltrados = useMemo(() => new Set(filtrados.map((v) => v.id)), [filtrados]);
@@ -27219,6 +27307,7 @@ function VehiculosTab({ vehiculos, vehiculosApi, mantenimientos, mantenimientosA
         <MultiSelect opciones={VEH_TIPOS} seleccionados={[...tipos]} onChange={(v) => setTipos(new Set(v))} todosLabel="Todos los tipos" unidadLabel=" tipos" />
         <MultiSelect opciones={VEH_EST_FUNCIONAL} seleccionados={[...funcional]} onChange={(v) => setFuncional(new Set(v))} todosLabel="Todo est. funcional" unidadLabel=" estatus" />
         <MultiSelect opciones={VEH_EST_ADMIN} seleccionados={[...admin]} onChange={(v) => setAdmin(new Set(v))} todosLabel="Todo est. admin." unidadLabel=" estatus" />
+        <MultiSelect opciones={SEG_OPCIONES} seleccionados={[...seguroF]} onChange={(v) => setSeguroF(new Set(v))} todosLabel={`Seguro ${SEGURO_ANIO_OBJ}: todos`} unidadLabel=" opciones" />
       </div>
 
       {sub === "dashboard" && (

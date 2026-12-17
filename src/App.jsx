@@ -403,8 +403,9 @@ const uid = () => {
 // MINOR = feature nueva, PATCH = fix/ajuste menor. Se muestra en el header de
 // la app y debe ir en el nombre del archivo que se comparte (App-v1.5.0.jsx).
 // ----------------------------------------------------------------------
-const APP_VERSION = "3.98.0";
+const APP_VERSION = "3.99.0";
 const CHANGELOG = [
+  { v: "3.99.0", desc: "Vehiculos: Agrupar por (hasta 3 niveles, con subtotales y Contraer todo) en las tablas de Flotilla (compania, ubicacion, estatus, tipo, subtipo, fabricante, modelo, ano, proyectos), Mantenimientos (vehiculo, compania, zona, ano, tipo, estatus, proveedor; con suma de costo) y Seguros (compania, estado, ubicacion, estatus, tipo, fabricante; con suma de prima). El paginador de Flotilla queda debajo de la tabla (aparecia dentro del detalle de SMI)." },
   { v: "3.98.0", desc: "Vehiculos: se quita por ahora el campo Seguro del formulario, la columna Seguro y su filtro en Flotilla (las marcas de renovacion se conservan y se siguen manejando en la pestana Seguros). Corrige el error al guardar un vehiculo con notas, placas u otro campo vacio (c.notas is null)." },
   { v: "3.97.0", desc: "Vehiculos > Seguros: compara las polizas de un ano con la decision de renovacion del siguiente (Renueva, Alta nueva, No renovar, Por decidir), con KPIs, filtros por compania y estado, decision por unidad o en bloque (y No renovar las sugeridas: fuera de servicio, no encontradas o vendidas), ligar a mano las polizas sin unidad o marcarlas como equipo, importar polizas desde el Excel de la aseguradora (liga por serie o motor) y Listado final en Excel (Resumen, Asegurar, Equipos, No renovar, Por decidir, Polizas sin unidad). Se cargaron las 111 polizas HDI 2026." },
   { v: "3.96.0", desc: "Vehiculos: marca Renovar seguro por ano (columna Seguro, campo en el formulario, filtro en la barra y busqueda por 'renovar'). Se marcaron 69 unidades como Renovar seguro 2027: las 52 de la relacion de polizas y las 17 de la Zona Sur con Actualizacion de vigencia = Si." },
@@ -26670,11 +26671,39 @@ const COLUMNAS_VEHICULOS = [
   { key: "notas", label: "Notas" },
 ];
 
+/* v3.99.0: Agrupar por (hasta 3 niveles) en las tablas de Vehículos. */
+const VEH_GRUPOS = [
+  { value: "compania", label: "Compañía" },
+  { value: "_ubic", label: "Ubicación" },
+  { value: "estatus_funcional", label: "Est. funcional" },
+  { value: "estatus_operacional", label: "Est. operacional" },
+  { value: "estatus_administrativo", label: "Est. administrativo" },
+  { value: "tipo", label: "Tipo" },
+  { value: "subtipo", label: "Subtipo" },
+  { value: "fabricante", label: "Fabricante" },
+  { value: "modelo", label: "Modelo" },
+  { value: "anio", label: "Año" },
+  { value: "_proyectos", label: "Proyectos" },
+];
+const MTTO_GRUPOS = [
+  { value: "_eco", label: "Vehículo" },
+  { value: "_cia", label: "Compañía" },
+  { value: "zona", label: "Zona" },
+  { value: "anio", label: "Año" },
+  { value: "tipo_mtto", label: "Tipo" },
+  { value: "estatus", label: "Estatus" },
+  { value: "proveedor", label: "Proveedor" },
+];
+const sinResumenGrupo = () => null;
+
 function FlotillaPanel({ vehiculos, vehiculosApi, mantenimientos, ubicaciones, proyectosOpciones, companiasOpciones, perfilesApi, expandido, setExpandido }) {
   const [busqueda, setBusqueda] = useSessionState("veh:busqueda", "");
   const [sort, setSort] = usePrefState("pref-veh-sort", { key: "no_economico", dir: "asc" }, sanearSort(["no_economico","compania","estatus_funcional","estatus_operacional","estatus_administrativo","ubicacion","placas","vin","marca","modelo","anio","tipo"]));
   const [editando, setEditando] = useState(null); // objeto vehículo, o {} para nuevo
   const { visible, hidden, toggle, showAll } = useColumnVisibility("veh:columnas", COLUMNAS_VEHICULOS);
+  const [groupBys, setGroupBys] = usePrefState("pref-veh-groupbys", [], sanearGroupBys(VEH_GRUPOS));
+  const [collapsed, setCollapsed] = useState(new Set());
+  const toggleGroup = (path) => setCollapsed((prev) => alternarEnSet(prev, path));
 
   const nombreUbic = (cod) => (ubicaciones.find((u) => u.codigo === cod) || {}).nombre || cod;
 
@@ -26737,41 +26766,11 @@ function FlotillaPanel({ vehiculos, vehiculosApi, mantenimientos, ubicaciones, p
     }
   };
 
-  const pagVeh = usePaginacion("vehiculos", filas, { reinicio: [busqueda, sort, filas.length] });
-  return (
-    <div style={{ display: "grid", gap: 14 }}>
-      <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
-        <TextInput
-          value={busqueda}
-          onChange={(e) => setBusqueda(e.target.value)}
-          placeholder="Buscar económico, placas, VIN, modelo, responsable…"
-          style={{ width: 340 }}
-        />
-        <span style={{ fontSize: 12, color: T.textDim }}>
-          {filas.length} {filas.length === 1 ? "unidad" : "unidades"}
-        </span>
-        <div style={{ flex: 1 }} />
-        <ColumnVisibilityControl columns={COLUMNAS_VEHICULOS} hidden={hidden} onToggle={toggle} onShowAll={showAll} />
-        <Button onClick={() => setEditando({})}>Nuevo vehículo</Button>
-      </div>
-
-      {filas.length === 0 ? (
-        <EmptyState title="Sin resultados" body="Ningún vehículo coincide con los filtros y la búsqueda actuales." />
-      ) : (
-        <div style={{ ...panelStyle, padding: 0, overflowX: "auto" }}>
-          <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12.5 }}>
-            <thead>
-              <tr>
-                <th style={{ ...thStyle, width: 34 }}></th>
-                <th style={{ ...thStyle, width: 40 }}>#</th>
-                {visible.map((c) => (
-                  <SortableTh key={c.key} label={c.label} sortKey={c.key} sort={sort} setSort={setSort} />
-                ))}
-                <th style={{ ...thStyle, width: 76 }}>Acciones</th>
-              </tr>
-            </thead>
-            <tbody>
-              {pagVeh.filas.map((v, i) => {
+  const agrupadoVeh = useMemo(() => (groupBys.length
+    ? agruparRows(filas.map((v) => ({ ...v, _ubic: nombreUbic(v.ubicacion) || "", _proyectos: (v.proyectos || []).join(", ") })), groupBys, "_ninguno")
+    : null), [filas, groupBys, ubicaciones]);
+  const pagVeh = usePaginacion("vehiculos", filas, { agrupado: agrupadoVeh, reinicio: [busqueda, sort, filas.length, groupBys] });
+  const renderFilaVeh = (v, depth, n) => {
                 const smis = (smiPorVehiculo[v.id] || []).slice().sort((a, b) => (a.folio || "").localeCompare(b.folio || ""));
                 const abierto = expandido === v.id;
                 return (
@@ -26790,7 +26789,7 @@ function FlotillaPanel({ vehiculos, vehiculosApi, mantenimientos, ubicaciones, p
                           </button>
                         )}
                       </td>
-                      <td style={{ ...tdStyle, color: T.textFaint, fontFamily: T.fontMono, fontSize: 11 }}>{i + 1}</td>
+                      <td style={{ ...tdStyle, color: T.textFaint, fontFamily: T.fontMono, fontSize: 11 }}>{n}</td>
                       {visible.map((c) => <td key={c.key} style={tdStyle}>{celda(v, c.key)}</td>)}
                       <td style={tdStyle}>
                         <div style={{ display: "flex", gap: 5 }}>
@@ -26831,15 +26830,57 @@ function FlotillaPanel({ vehiculos, vehiculosApi, mantenimientos, ubicaciones, p
                               ))}
                             </tbody>
                           </table>
-          <Paginador pag={pagVeh} etiqueta="vehículos" />
                         </td>
                       </tr>
                     )}
                   </React.Fragment>
                 );
-              })}
+  };
+
+  return (
+    <div style={{ display: "grid", gap: 14 }}>
+      <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
+        <TextInput
+          value={busqueda}
+          onChange={(e) => setBusqueda(e.target.value)}
+          placeholder="Buscar económico, placas, VIN, modelo, responsable…"
+          style={{ width: 340 }}
+        />
+        <span style={{ fontSize: 12, color: T.textDim }}>
+          {filas.length} {filas.length === 1 ? "unidad" : "unidades"}
+        </span>
+        <div style={{ flex: 1 }} />
+        <GroupByControl options={VEH_GRUPOS} value={groupBys}
+          onChange={(v) => { setGroupBys(v); setCollapsed(new Set()); }}
+          maxLevels={3} groupedTree={agrupadoVeh} collapsed={collapsed} setCollapsed={setCollapsed} />
+        {groupBys.length > 0 && <Button variant="ghost" onClick={() => setCollapsed(new Set(collectGroupPaths(agrupadoVeh)))}>Contraer todo</Button>}
+        <ColumnVisibilityControl columns={COLUMNAS_VEHICULOS} hidden={hidden} onToggle={toggle} onShowAll={showAll} />
+        <Button onClick={() => setEditando({})}>Nuevo vehículo</Button>
+      </div>
+
+      {filas.length === 0 ? (
+        <EmptyState title="Sin resultados" body="Ningún vehículo coincide con los filtros y la búsqueda actuales." />
+      ) : (
+        <div style={{ ...panelStyle, padding: 0, overflowX: "auto" }}>
+          <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12.5 }}>
+            <thead>
+              <tr>
+                <th style={{ ...thStyle, width: 34 }}></th>
+                <th style={{ ...thStyle, width: 40 }}>#</th>
+                {visible.map((c) => (
+                  <SortableTh key={c.key} label={c.label} sortKey={c.key} sort={sort} setSort={setSort} />
+                ))}
+                <th style={{ ...thStyle, width: 76 }}>Acciones</th>
+              </tr>
+            </thead>
+            <tbody>
+              {groupBys.length
+                ? buildGroupedTrs(pagVeh.agrupado, "", collapsed, toggleGroup, visible.length + 3, 0, renderFilaVeh,
+                    Object.fromEntries(VEH_GRUPOS.map((o) => [o.value, o.label])), { n: pagVeh.offset }, sinResumenGrupo)
+                : pagVeh.filas.map((v, i) => renderFilaVeh(v, 0, pagVeh.offset + i + 1))}
             </tbody>
           </table>
+          <Paginador pag={pagVeh} etiqueta="vehículos" />
         </div>
       )}
 
@@ -26903,7 +26944,41 @@ function MantenimientosPanel({ vehiculos, mantenimientos, mantenimientosApi, per
     mantenimientosApi.remove(m.id).catch((err) => alert("No se pudo eliminar: " + (err.message || err)));
   };
 
-  const pagMtto = usePaginacion("mantenimientos", filas, { reinicio: [sort, filas.length] });
+  const [groupBys, setGroupBys] = usePrefState("pref-veh-mtto-groupbys", [], sanearGroupBys(MTTO_GRUPOS));
+  const [collapsed, setCollapsed] = useState(new Set());
+  const toggleGroup = (path) => setCollapsed((prev) => alternarEnSet(prev, path));
+  const agrupadoMtto = useMemo(() => (groupBys.length
+    ? agruparRows(filas.map((m) => ({ ...m, _eco: (porId[m.vehiculo_id] || {}).no_economico || "", _cia: (porId[m.vehiculo_id] || {}).compania || "" })), groupBys, "costo")
+    : null), [filas, groupBys, porId]);
+  const pagMtto = usePaginacion("mantenimientos", filas, { agrupado: agrupadoMtto, reinicio: [sort, filas.length, groupBys] });
+  const renderFilaMtto = (m, depth, n) => {
+                const v = porId[m.vehiculo_id];
+                return (
+                  <tr key={m.id} data-clic-fila="" onClick={clicFila(() => setEditando(m))}>
+                    <td style={{ ...tdStyle, color: T.textFaint, fontFamily: T.fontMono, fontSize: 11 }}>{n}</td>
+                    <td style={{ ...tdStyle, fontFamily: T.fontMono, fontWeight: 600 }}>{m.folio}</td>
+                    <td style={{ ...tdStyle, fontFamily: T.fontMono }}>{v ? v.no_economico : <span style={{ color: T.textFaint }}>—</span>}</td>
+                    <td style={tdStyle}>{(v && v.compania) || <span style={{ color: T.textFaint }}>—</span>}</td>
+                    <td style={tdStyle}>{m.zona || <span style={{ color: T.textFaint }}>—</span>}</td>
+                    <td style={{ ...tdStyle, fontFamily: T.fontMono }}>{m.anio || <span style={{ color: T.textFaint }}>—</span>}</td>
+                    <td style={tdStyle}>{m.fecha || <span style={{ color: T.textFaint }}>—</span>}</td>
+                    <td style={tdStyle}>{m.tipo_mtto || <span style={{ color: T.textFaint }}>—</span>}</td>
+                    <td style={tdStyle}><Pill tone={tonoMtto(m.estatus)}>{m.estatus}</Pill></td>
+                    <td style={tdStyle}>{m.descripcion || <span style={{ color: T.textFaint }}>Pendiente de capturar</span>}</td>
+                    <td style={tdStyle}>{m.proveedor || <span style={{ color: T.textFaint }}>—</span>}</td>
+                    <td style={{ ...tdStyle, textAlign: "right", fontFamily: T.fontMono }}>
+                      {m.costo != null ? money(m.costo, m.moneda || "MXP") : <span style={{ color: T.textFaint }}>—</span>}
+                    </td>
+                    <td style={tdStyle}>
+                      <div style={{ display: "flex", gap: 5 }}>
+                        <IconButton icon="✎" label="Editar" onClick={() => setEditando(m)} />
+                        <IconButton icon="✕" label="Eliminar" tone={T.red} onClick={() => eliminar(m)} />
+                      </div>
+                    </td>
+                  </tr>
+                );
+  };
+
   return (
     <div style={{ display: "grid", gap: 14 }}>
       <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
@@ -26926,6 +27001,10 @@ function MantenimientosPanel({ vehiculos, mantenimientos, mantenimientosApi, per
           <span style={{ fontSize: 12, color: T.teal, fontFamily: T.fontMono }}>Σ {totales.join(" · ")}</span>
         )}
         <div style={{ flex: 1 }} />
+        <GroupByControl options={MTTO_GRUPOS} value={groupBys}
+          onChange={(v) => { setGroupBys(v); setCollapsed(new Set()); }}
+          maxLevels={3} groupedTree={agrupadoMtto} collapsed={collapsed} setCollapsed={setCollapsed} />
+        {groupBys.length > 0 && <Button variant="ghost" onClick={() => setCollapsed(new Set(collectGroupPaths(agrupadoMtto)))}>Contraer todo</Button>}
         <Button onClick={() => setEditando({})}>Nueva SMI</Button>
       </div>
 
@@ -26952,33 +27031,10 @@ function MantenimientosPanel({ vehiculos, mantenimientos, mantenimientosApi, per
               </tr>
             </thead>
             <tbody>
-              {pagMtto.filas.map((m, i) => {
-                const v = porId[m.vehiculo_id];
-                return (
-                  <tr key={m.id} data-clic-fila="" onClick={clicFila(() => setEditando(m))}>
-                    <td style={{ ...tdStyle, color: T.textFaint, fontFamily: T.fontMono, fontSize: 11 }}>{pagMtto.offset + i + 1}</td>
-                    <td style={{ ...tdStyle, fontFamily: T.fontMono, fontWeight: 600 }}>{m.folio}</td>
-                    <td style={{ ...tdStyle, fontFamily: T.fontMono }}>{v ? v.no_economico : <span style={{ color: T.textFaint }}>—</span>}</td>
-                    <td style={tdStyle}>{(v && v.compania) || <span style={{ color: T.textFaint }}>—</span>}</td>
-                    <td style={tdStyle}>{m.zona || <span style={{ color: T.textFaint }}>—</span>}</td>
-                    <td style={{ ...tdStyle, fontFamily: T.fontMono }}>{m.anio || <span style={{ color: T.textFaint }}>—</span>}</td>
-                    <td style={tdStyle}>{m.fecha || <span style={{ color: T.textFaint }}>—</span>}</td>
-                    <td style={tdStyle}>{m.tipo_mtto || <span style={{ color: T.textFaint }}>—</span>}</td>
-                    <td style={tdStyle}><Pill tone={tonoMtto(m.estatus)}>{m.estatus}</Pill></td>
-                    <td style={tdStyle}>{m.descripcion || <span style={{ color: T.textFaint }}>Pendiente de capturar</span>}</td>
-                    <td style={tdStyle}>{m.proveedor || <span style={{ color: T.textFaint }}>—</span>}</td>
-                    <td style={{ ...tdStyle, textAlign: "right", fontFamily: T.fontMono }}>
-                      {m.costo != null ? money(m.costo, m.moneda || "MXP") : <span style={{ color: T.textFaint }}>—</span>}
-                    </td>
-                    <td style={tdStyle}>
-                      <div style={{ display: "flex", gap: 5 }}>
-                        <IconButton icon="✎" label="Editar" onClick={() => setEditando(m)} />
-                        <IconButton icon="✕" label="Eliminar" tone={T.red} onClick={() => eliminar(m)} />
-                      </div>
-                    </td>
-                  </tr>
-                );
-              })}
+              {groupBys.length
+                ? buildGroupedTrs(pagMtto.agrupado, "", collapsed, toggleGroup, 13, 0, renderFilaMtto,
+                    Object.fromEntries(MTTO_GRUPOS.map((o) => [o.value, o.label])), { n: pagMtto.offset })
+                : pagMtto.filas.map((m, i) => renderFilaMtto(m, 0, pagMtto.offset + i + 1))}
             </tbody>
           </table>
           <Paginador pag={pagMtto} etiqueta="SMI" />
@@ -27110,7 +27166,8 @@ function VehiculosTab({ vehiculos, vehiculosApi, mantenimientos, mantenimientosA
         />
       )}
       {sub === "seguros" && (
-        <SegurosPanel vehiculos={vehiculos} vehiculosApi={vehiculosApi} companiasOpciones={companiasOpciones} ubicaciones={ubicaciones} />
+        <SegurosPanel vehiculos={vehiculos} vehiculosApi={vehiculosApi} companiasOpciones={companiasOpciones} ubicaciones={ubicaciones}
+          agrupacion={{ GroupByControl, agruparRows, buildGroupedTrs, collectGroupPaths }} />
       )}
       {sub === "mantenimientos" && (
         <MantenimientosPanel

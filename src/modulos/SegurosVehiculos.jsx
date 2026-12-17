@@ -172,7 +172,23 @@ function ImportarPolizasModal({ companias, vehiculos, anioDefecto, onClose, onLi
   );
 }
 
-export function SegurosPanel({ vehiculos = [], vehiculosApi, companiasOpciones = [], ubicaciones = [] }) {
+/* v3.99.0: Agrupar por, con las mismas piezas que el resto de la app (llegan por props). */
+const SEG_GRUPOS = [
+  { value: "compania", label: "Compañía" },
+  { value: "_estado", label: "Estado" },
+  { value: "_ubic", label: "Ubicación" },
+  { value: "_adm", label: "Est. administrativo" },
+  { value: "_fun", label: "Est. funcional" },
+  { value: "_tipo", label: "Tipo" },
+  { value: "_marca", label: "Fabricante" },
+];
+const leerGrupos = () => { try { const g = JSON.parse(localStorage.getItem("pref-veh-seguros-groupbys") || "[]"); return Array.isArray(g) ? g.filter((x) => SEG_GRUPOS.some((o) => o.value === x.field)) : []; } catch { return []; } };
+
+export function SegurosPanel({ vehiculos = [], vehiculosApi, companiasOpciones = [], ubicaciones = [], agrupacion = null }) {
+  const [groupBys, setGroupBysRaw] = useState(leerGrupos);
+  const setGroupBys = (g) => { setGroupBysRaw(g); try { localStorage.setItem("pref-veh-seguros-groupbys", JSON.stringify(g)); } catch { /* */ } };
+  const [collapsed, setCollapsed] = useState(new Set());
+  const toggleGroup = (path) => setCollapsed((prev) => { const n = new Set(prev); n.has(path) ? n.delete(path) : n.add(path); return n; });
   const [polizas, setPolizas] = useState([]);
   const [anios, setAnios] = useState([]);
   const [anioBase, setAnioBase] = useState(null);
@@ -307,9 +323,35 @@ export function SegurosPanel({ vehiculos = [], vehiculosApi, companiasOpciones =
   };
 
   const seleccionadas = visibles.filter((f) => sel.has(f.v.id)).map((f) => f.v);
+  const usaGrupos = !!(agrupacion && groupBys.length);
+  const agrupado = useMemo(() => (usaGrupos
+    ? agrupacion.agruparRows(visibles.map((f) => ({ ...f, id: f.v.id, compania: f.v.compania, _estado: ESTADOS[f.estado].label, _ubic: nombreUbic(f.v.ubicacion),
+        _adm: f.v.estatus_administrativo, _fun: f.v.estatus_funcional, _tipo: f.v.tipo, _marca: f.v.fabricante, moneda: "MXP" })), groupBys, "prima")
+    : null), [usaGrupos, visibles, groupBys]);
   const sugeridasBaja = filasCia.filter((f) => f.sugerencia === "no_renovar").map((f) => f.v);
   const toggle = (id) => setSel((s) => { const n = new Set(s); n.has(id) ? n.delete(id) : n.add(id); return n; });
   const vehDeCia = (c) => vehiculos.filter((v) => !c || v.compania === c).sort((a, b) => String(a.no_economico).localeCompare(String(b.no_economico)));
+
+  const filaSeg = (f) => (
+                <tr key={f.v.id}>
+                  <td style={tdStyle}><input type="checkbox" checked={sel.has(f.v.id)} onChange={() => toggle(f.v.id)} /></td>
+                  <td style={{ ...tdStyle, fontFamily: T.fontMono, fontWeight: 600, whiteSpace: "nowrap" }}>{f.v.no_economico}<div style={{ fontFamily: T.fontUI, fontWeight: 400, fontSize: 11, color: T.textFaint }}>{f.v.compania}</div></td>
+                  <td style={tdStyle}>{unidadTxt(f.v) || f.ps[0]?.descripcion || "—"}</td>
+                  <td style={{ ...tdStyle, fontFamily: T.fontMono, fontSize: 11 }}>{f.v.placas || "—"}<div style={{ color: T.textFaint }}>{f.v.vin || f.ps[0]?.serie || ""}</div></td>
+                  <td style={tdStyle}>{nombreUbic(f.v.ubicacion) || "—"}</td>
+                  <td style={{ ...tdStyle, fontSize: 11 }}>{[f.v.estatus_administrativo, f.v.estatus_funcional, f.v.estatus_operacional].filter(Boolean).join(" / ")}</td>
+                  <td style={{ ...tdStyle, fontSize: 11 }}>{f.ps.length ? f.ps.map((p) => <div key={p.id}>{p.poliza}{p.ligada_por && p.ligada_por !== "serie" ? <span style={{ color: T.textFaint }}> · {p.ligada_por}</span> : null}</div>) : <span style={{ color: T.textFaint }}>sin póliza</span>}</td>
+                  <td style={{ ...tdStyle, textAlign: "right", fontFamily: T.fontMono, whiteSpace: "nowrap" }}>{f.prima ? money(f.prima) : "—"}</td>
+                  <td style={tdStyle}><Pill tone={ESTADOS[f.estado].tono}>{ESTADOS[f.estado].label}</Pill>
+                    {f.sugerencia === "no_renovar" && <div style={{ fontSize: 10.5, color: T.amber, marginTop: 2 }}>sugerido: no renovar</div>}</td>
+                  <td style={{ ...tdStyle, whiteSpace: "nowrap" }}>
+                    <Button variant={f.estado === "renueva" || f.estado === "alta" ? "primary" : "ghost"} style={{ padding: "3px 8px", fontSize: 11.5 }} disabled={!!trabajando}
+                      onClick={() => decidir([f.v], "renovar")}>Renovar</Button>{" "}
+                    <Button variant={f.estado === "no_renovar" ? "primary" : "ghost"} style={{ padding: "3px 8px", fontSize: 11.5 }} disabled={!!trabajando}
+                      onClick={() => decidir([f.v], "no_renovar")}>No</Button>
+                  </td>
+                </tr>
+  );
 
   if (cargando && !polizas.length) return <div style={{ color: T.textDim, padding: 20 }}>Cargando pólizas…</div>;
   return (
@@ -354,6 +396,12 @@ export function SegurosPanel({ vehiculos = [], vehiculosApi, companiasOpciones =
                 border: `1px solid ${estadoF === k ? T.accent : T.border}`, background: estadoF === k ? T.accent : "transparent", color: estadoF === k ? T.onAccent : T.textDim }}>{l}</button>
           ))}
           <TextInput value={buscar} onChange={(e) => setBuscar(e.target.value)} placeholder="Buscar económico, placas, serie, póliza…" style={{ width: 260 }} />
+          {agrupacion && (
+            <agrupacion.GroupByControl options={SEG_GRUPOS} value={groupBys}
+              onChange={(v) => { setGroupBys(v); setCollapsed(new Set()); }}
+              maxLevels={3} groupedTree={agrupado} collapsed={collapsed} setCollapsed={setCollapsed} />
+          )}
+          {usaGrupos && <Button variant="ghost" onClick={() => setCollapsed(new Set(agrupacion.collectGroupPaths(agrupado)))}>Contraer todo</Button>}
           <div style={{ flex: 1 }} />
           {seleccionadas.length > 0 ? (
             <>
@@ -381,26 +429,10 @@ export function SegurosPanel({ vehiculos = [], vehiculosApi, companiasOpciones =
                   <th key={h} style={{ ...thStyle, position: "sticky", top: 0, background: T.panel }}>{h}</th>
                 ))}
               </tr></thead>
-              <tbody>{visibles.map((f) => (
-                <tr key={f.v.id}>
-                  <td style={tdStyle}><input type="checkbox" checked={sel.has(f.v.id)} onChange={() => toggle(f.v.id)} /></td>
-                  <td style={{ ...tdStyle, fontFamily: T.fontMono, fontWeight: 600, whiteSpace: "nowrap" }}>{f.v.no_economico}<div style={{ fontFamily: T.fontUI, fontWeight: 400, fontSize: 11, color: T.textFaint }}>{f.v.compania}</div></td>
-                  <td style={tdStyle}>{unidadTxt(f.v) || f.ps[0]?.descripcion || "—"}</td>
-                  <td style={{ ...tdStyle, fontFamily: T.fontMono, fontSize: 11 }}>{f.v.placas || "—"}<div style={{ color: T.textFaint }}>{f.v.vin || f.ps[0]?.serie || ""}</div></td>
-                  <td style={tdStyle}>{nombreUbic(f.v.ubicacion) || "—"}</td>
-                  <td style={{ ...tdStyle, fontSize: 11 }}>{[f.v.estatus_administrativo, f.v.estatus_funcional, f.v.estatus_operacional].filter(Boolean).join(" / ")}</td>
-                  <td style={{ ...tdStyle, fontSize: 11 }}>{f.ps.length ? f.ps.map((p) => <div key={p.id}>{p.poliza}{p.ligada_por && p.ligada_por !== "serie" ? <span style={{ color: T.textFaint }}> · {p.ligada_por}</span> : null}</div>) : <span style={{ color: T.textFaint }}>sin póliza</span>}</td>
-                  <td style={{ ...tdStyle, textAlign: "right", fontFamily: T.fontMono, whiteSpace: "nowrap" }}>{f.prima ? money(f.prima) : "—"}</td>
-                  <td style={tdStyle}><Pill tone={ESTADOS[f.estado].tono}>{ESTADOS[f.estado].label}</Pill>
-                    {f.sugerencia === "no_renovar" && <div style={{ fontSize: 10.5, color: T.amber, marginTop: 2 }}>sugerido: no renovar</div>}</td>
-                  <td style={{ ...tdStyle, whiteSpace: "nowrap" }}>
-                    <Button variant={f.estado === "renueva" || f.estado === "alta" ? "primary" : "ghost"} style={{ padding: "3px 8px", fontSize: 11.5 }} disabled={!!trabajando}
-                      onClick={() => decidir([f.v], "renovar")}>Renovar</Button>{" "}
-                    <Button variant={f.estado === "no_renovar" ? "primary" : "ghost"} style={{ padding: "3px 8px", fontSize: 11.5 }} disabled={!!trabajando}
-                      onClick={() => decidir([f.v], "no_renovar")}>No</Button>
-                  </td>
-                </tr>
-              ))}</tbody>
+              <tbody>{usaGrupos
+                ? agrupacion.buildGroupedTrs(agrupado, "", collapsed, toggleGroup, 10, 0, (f) => filaSeg(f),
+                    Object.fromEntries(SEG_GRUPOS.map((o) => [o.value, o.label])))
+                : visibles.map((f) => filaSeg(f))}</tbody>
             </table>
           </div>
         )}

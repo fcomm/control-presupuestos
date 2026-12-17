@@ -9,6 +9,12 @@ import { T } from "../base/tema";
 import { Button, TextInput, Select, Pill, KpiCard, Panel, Modal, EmptyState, tableStyle, thStyle, tdStyle } from "../base/ui";
 import { money } from "../base/formato";
 
+/* v3.101.0: columnas de la tabla de unidades, con ancho ajustable (se recuerda). */
+const COLS_SEG = [
+  ["eco", "Económico", 110], ["unidad", "Unidad", 170], ["placas", "Placas / serie", 160], ["ubic", "Ubicación", 110],
+  ["estatus", "Estatus en la app", 190], ["poliza", "Póliza", 120], ["prima", "Prima", 105], ["estado", "Estado", 120], ["decision", "Decisión", 150],
+];
+
 const ESTADOS = {
   renueva:    { label: "Renueva",      tono: "teal" },
   alta:       { label: "Alta nueva",   tono: "accent" },
@@ -188,6 +194,18 @@ export function SegurosPanel({ vehiculos = [], vehiculosApi, companiasOpciones =
   const [groupBys, setGroupBysRaw] = useState(leerGrupos);
   const setGroupBys = (g) => { setGroupBysRaw(g); try { localStorage.setItem("pref-veh-seguros-groupbys", JSON.stringify(g)); } catch { /* */ } };
   const [collapsed, setCollapsed] = useState(new Set());
+  const [anchos, setAnchos] = useState(() => { try { return JSON.parse(localStorage.getItem("colw-veh-seguros") || "{}"); } catch { return {}; } });
+  const anchoCol = (k, def) => anchos[k] || def;
+  const empezarResize = (k, def, e) => {
+    e.preventDefault(); e.stopPropagation();
+    const x0 = e.clientX, w0 = anchoCol(k, def);
+    const mover = (ev) => setAnchos((a) => ({ ...a, [k]: Math.max(60, Math.round(w0 + ev.clientX - x0)) }));
+    const soltar = () => {
+      document.removeEventListener("mousemove", mover); document.removeEventListener("mouseup", soltar);
+      setAnchos((a) => { try { localStorage.setItem("colw-veh-seguros", JSON.stringify(a)); } catch { /* */ } return a; });
+    };
+    document.addEventListener("mousemove", mover); document.addEventListener("mouseup", soltar);
+  };
   const toggleGroup = (path) => setCollapsed((prev) => { const n = new Set(prev); n.has(path) ? n.delete(path) : n.add(path); return n; });
   const [polizas, setPolizas] = useState([]);
   const [anios, setAnios] = useState([]);
@@ -419,14 +437,19 @@ export function SegurosPanel({ vehiculos = [], vehiculosApi, companiasOpciones =
         </div>
         {!visibles.length ? <EmptyState title="Sin unidades" body="Nada coincide con los filtros." /> : (
           <div style={{ overflow: "auto", maxHeight: "65vh" }}>
-            <table style={{ ...tableStyle, fontSize: 12 }}>
+            <table style={{ ...tableStyle, fontSize: 12, tableLayout: "fixed", width: 32 + COLS_SEG.reduce((t, [k, , d]) => t + anchoCol(k, d), 0) }}>
+              <colgroup><col style={{ width: 32 }} />{COLS_SEG.map(([k, , d]) => <col key={k} style={{ width: anchoCol(k, d) }} />)}</colgroup>
               <thead><tr>
-                <th style={{ ...thStyle, position: "sticky", top: 0, background: T.panel, width: 28 }}>
+                <th style={{ ...thStyle, position: "sticky", top: 0, background: T.panel, zIndex: 1 }}>
                   <input type="checkbox" checked={visibles.length > 0 && visibles.every((f) => sel.has(f.v.id))}
                     onChange={(e) => setSel(e.target.checked ? new Set(visibles.map((f) => f.v.id)) : new Set())} />
                 </th>
-                {["Económico", "Unidad", "Placas / serie", "Ubicación", "Estatus en la app", `Póliza ${anioBase}`, "Prima", "Estado", "Decisión"].map((h) => (
-                  <th key={h} style={{ ...thStyle, position: "sticky", top: 0, background: T.panel }}>{h}</th>
+                {COLS_SEG.map(([k, h, d]) => (
+                  <th key={k} style={{ ...thStyle, position: "sticky", top: 0, background: T.panel, zIndex: 1 }}>
+                    {k === "poliza" ? `Póliza ${anioBase}` : h}
+                    <span onMouseDown={(e) => empezarResize(k, d, e)} title="Arrastra para cambiar el ancho"
+                      style={{ position: "absolute", right: -3, top: 0, bottom: 0, width: 7, cursor: "col-resize", zIndex: 2 }} />
+                  </th>
                 ))}
               </tr></thead>
               <tbody>{usaGrupos

@@ -403,8 +403,10 @@ const uid = () => {
 // MINOR = feature nueva, PATCH = fix/ajuste menor. Se muestra en el header de
 // la app y debe ir en el nombre del archivo que se comparte (App-v1.5.0.jsx).
 // ----------------------------------------------------------------------
-const APP_VERSION = "3.99.0";
+const APP_VERSION = "3.101.0";
 const CHANGELOG = [
+  { v: "3.101.0", desc: "Vehiculos: las columnas de Flotilla, Mantenimientos y Seguros se pueden ajustar de ancho arrastrando el borde del encabezado; el ancho se recuerda en este navegador." },
+  { v: "3.100.0", desc: "Vehiculos: boton Exportar Excel en Flotilla y Mantenimientos. Sale lo que se ve: mismos filtros y busqueda, columnas visibles y orden; si la tabla esta agrupada, las columnas del agrupamiento van primero y las filas quedan ordenadas por grupo. Con autofiltro y encabezado fijo." },
   { v: "3.99.0", desc: "Vehiculos: Agrupar por (hasta 3 niveles, con subtotales y Contraer todo) en las tablas de Flotilla (compania, ubicacion, estatus, tipo, subtipo, fabricante, modelo, ano, proyectos), Mantenimientos (vehiculo, compania, zona, ano, tipo, estatus, proveedor; con suma de costo) y Seguros (compania, estado, ubicacion, estatus, tipo, fabricante; con suma de prima). El paginador de Flotilla queda debajo de la tabla (aparecia dentro del detalle de SMI)." },
   { v: "3.98.0", desc: "Vehiculos: se quita por ahora el campo Seguro del formulario, la columna Seguro y su filtro en Flotilla (las marcas de renovacion se conservan y se siguen manejando en la pestana Seguros). Corrige el error al guardar un vehiculo con notas, placas u otro campo vacio (c.notas is null)." },
   { v: "3.97.0", desc: "Vehiculos > Seguros: compara las polizas de un ano con la decision de renovacion del siguiente (Renueva, Alta nueva, No renovar, Por decidir), con KPIs, filtros por compania y estado, decision por unidad o en bloque (y No renovar las sugeridas: fuera de servicio, no encontradas o vendidas), ligar a mano las polizas sin unidad o marcarlas como equipo, importar polizas desde el Excel de la aseguradora (liga por serie o motor) y Listado final en Excel (Resumen, Asegurar, Equipos, No renovar, Por decidir, Polizas sin unidad). Se cargaron las 111 polizas HDI 2026." },
@@ -26696,12 +26698,43 @@ const MTTO_GRUPOS = [
 ];
 const sinResumenGrupo = () => null;
 
+/* v3.100.0: Excel de una tabla de Vehículos tal como se ve: mismos filtros, columnas visibles y
+   orden. Si está agrupada, las columnas del agrupamiento van primero y las filas quedan
+   ordenadas por grupo, para filtrar o hacer subtotales en Excel. */
+async function exportarExcelVehiculos({ titulo, archivo, columnas, filas, grupos = [], etiquetasGrupo = {}, valorGrupo = (r, k) => r[k] }) {
+  await esperarLibrerias();
+  const wb = new ExcelJS.Workbook();
+  const ws = wb.addWorksheet(titulo.slice(0, 31), { views: [{ state: "frozen", ySplit: 1 }] });
+  const cols = [
+    ...grupos.map((g) => ({ header: etiquetasGrupo[g.field] || g.field, valor: (r) => valorGrupo(r, g.field), ancho: 18 })),
+    ...columnas,
+  ];
+  ws.columns = cols.map((c) => ({ header: c.header, width: c.ancho || 16, style: c.numFmt ? { numFmt: c.numFmt } : {} }));
+  ws.getRow(1).font = { bold: true };
+  let lista = filas;
+  if (grupos.length) {
+    const llave = (r) => grupos.map((g) => String(valorGrupo(r, g.field) ?? "")).map((x) => x || "\uffff");
+    lista = [...filas].map((r, i) => ({ r, i, k: llave(r) })).sort((a, b) => {
+      for (let j = 0; j < grupos.length; j++) {
+        const c = a.k[j].localeCompare(b.k[j], "es", { numeric: true }) * (grupos[j].dir === "desc" ? -1 : 1);
+        if (c) return c;
+      }
+      return a.i - b.i;
+    }).map((x) => x.r);
+  }
+  lista.forEach((r) => ws.addRow(cols.map((c) => { const v = c.valor(r); return v === undefined || v === "" ? null : v; })));
+  if (lista.length) ws.autoFilter = { from: { row: 1, column: 1 }, to: { row: 1, column: cols.length } };
+  const buf = await wb.xlsx.writeBuffer();
+  descargarBlob(new Blob([buf], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }), archivo);
+}
+
 function FlotillaPanel({ vehiculos, vehiculosApi, mantenimientos, ubicaciones, proyectosOpciones, companiasOpciones, perfilesApi, expandido, setExpandido }) {
   const [busqueda, setBusqueda] = useSessionState("veh:busqueda", "");
   const [sort, setSort] = usePrefState("pref-veh-sort", { key: "no_economico", dir: "asc" }, sanearSort(["no_economico","compania","estatus_funcional","estatus_operacional","estatus_administrativo","ubicacion","placas","vin","marca","modelo","anio","tipo"]));
   const [editando, setEditando] = useState(null); // objeto vehículo, o {} para nuevo
   const { visible, hidden, toggle, showAll } = useColumnVisibility("veh:columnas", COLUMNAS_VEHICULOS);
   const [groupBys, setGroupBys] = usePrefState("pref-veh-groupbys", [], sanearGroupBys(VEH_GRUPOS));
+  const colWidthsVeh = useColumnWidths("colw-vehiculos", 130);
   const [collapsed, setCollapsed] = useState(new Set());
   const toggleGroup = (path) => setCollapsed((prev) => alternarEnSet(prev, path));
 
@@ -26855,6 +26888,17 @@ function FlotillaPanel({ vehiculos, vehiculosApi, mantenimientos, ubicaciones, p
           maxLevels={3} groupedTree={agrupadoVeh} collapsed={collapsed} setCollapsed={setCollapsed} />
         {groupBys.length > 0 && <Button variant="ghost" onClick={() => setCollapsed(new Set(collectGroupPaths(agrupadoVeh)))}>Contraer todo</Button>}
         <ColumnVisibilityControl columns={COLUMNAS_VEHICULOS} hidden={hidden} onToggle={toggle} onShowAll={showAll} />
+        <Button variant="ghost" disabled={!filas.length} onClick={() => {
+          const smiAbiertas = (v) => (smiPorVehiculo[v.id] || []).filter((m) => m.estatus === "Solicitado" || m.estatus === "En proceso").length;
+          const valor = (v, k) => (k === "proyectos" ? (v.proyectos || []).join(", ") : k === "responsables" ? (v.responsables || []).join(", ")
+            : k === "ubicacion" ? nombreUbic(v.ubicacion) || "" : k === "smi" ? smiAbiertas(v) : v[k]);
+          exportarExcelVehiculos({
+            titulo: "Flotilla", archivo: `Flotilla ${hoyLocalISO()}.xlsx`, filas,
+            columnas: visible.map((c) => ({ header: c.label, valor: (v) => valor(v, c.key), ancho: c.key === "notas" ? 40 : c.key === "vin" ? 22 : 15 })),
+            grupos: groupBys, etiquetasGrupo: Object.fromEntries(VEH_GRUPOS.map((o) => [o.value, o.label])),
+            valorGrupo: (v, k) => (k === "_ubic" ? nombreUbic(v.ubicacion) || "" : k === "_proyectos" ? (v.proyectos || []).join(", ") : v[k]),
+          }).catch((e) => alert("No se pudo exportar: " + (e.message || e)));
+        }}>Exportar Excel</Button>
         <Button onClick={() => setEditando({})}>Nuevo vehículo</Button>
       </div>
 
@@ -26862,13 +26906,20 @@ function FlotillaPanel({ vehiculos, vehiculosApi, mantenimientos, ubicaciones, p
         <EmptyState title="Sin resultados" body="Ningún vehículo coincide con los filtros y la búsqueda actuales." />
       ) : (
         <div style={{ ...panelStyle, padding: 0, overflowX: "auto" }}>
-          <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12.5 }}>
+          <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12.5, tableLayout: "fixed",
+                          minWidth: 34 + 40 + 76 + visible.reduce((s, c) => s + colWidthsVeh.getWidth(c.key), 0) }}>
+            <colgroup>
+              <col style={{ width: 34 }} /><col style={{ width: 40 }} />
+              {visible.map((c) => <col key={c.key} style={{ width: colWidthsVeh.getWidth(c.key) }} />)}
+              <col style={{ width: 76 }} />
+            </colgroup>
             <thead>
               <tr>
                 <th style={{ ...thStyle, width: 34 }}></th>
                 <th style={{ ...thStyle, width: 40 }}>#</th>
                 {visible.map((c) => (
-                  <SortableTh key={c.key} label={c.label} sortKey={c.key} sort={sort} setSort={setSort} />
+                  <SortableTh key={c.key} label={c.label} sortKey={c.key} sort={sort} setSort={setSort}
+                    width={colWidthsVeh.getWidth(c.key)} onResizeStart={(e) => colWidthsVeh.startResize(c.key, e)} />
                 ))}
                 <th style={{ ...thStyle, width: 76 }}>Acciones</th>
               </tr>
@@ -26945,6 +26996,9 @@ function MantenimientosPanel({ vehiculos, mantenimientos, mantenimientosApi, per
   };
 
   const [groupBys, setGroupBys] = usePrefState("pref-veh-mtto-groupbys", [], sanearGroupBys(MTTO_GRUPOS));
+  const colWidthsMtto = useColumnWidths("colw-veh-mtto", 120);
+  const COLS_MTTO_TABLA = [["Folio", "folio"], ["Vehículo", "vehiculo"], ["Compañía", "compania"], ["Zona", "zona"], ["Año", "anio"], ["Fecha", "fecha"],
+    ["Tipo", "tipo_mtto"], ["Estatus", "estatus"], ["Descripción", "descripcion"], ["Proveedor", "proveedor"], ["Costo", "costo"]];
   const [collapsed, setCollapsed] = useState(new Set());
   const toggleGroup = (path) => setCollapsed((prev) => alternarEnSet(prev, path));
   const agrupadoMtto = useMemo(() => (groupBys.length
@@ -27005,6 +27059,29 @@ function MantenimientosPanel({ vehiculos, mantenimientos, mantenimientosApi, per
           onChange={(v) => { setGroupBys(v); setCollapsed(new Set()); }}
           maxLevels={3} groupedTree={agrupadoMtto} collapsed={collapsed} setCollapsed={setCollapsed} />
         {groupBys.length > 0 && <Button variant="ghost" onClick={() => setCollapsed(new Set(collectGroupPaths(agrupadoMtto)))}>Contraer todo</Button>}
+        <Button variant="ghost" disabled={!filas.length} onClick={() => {
+          const veh = (m) => porId[m.vehiculo_id] || {};
+          exportarExcelVehiculos({
+            titulo: "Mantenimientos", archivo: `Mantenimientos vehiculos ${hoyLocalISO()}.xlsx`, filas,
+            columnas: [
+              { header: "Folio", valor: (m) => m.folio, ancho: 14 },
+              { header: "Vehículo", valor: (m) => veh(m).no_economico, ancho: 13 },
+              { header: "Compañía", valor: (m) => veh(m).compania, ancho: 10 },
+              { header: "Zona", valor: (m) => m.zona, ancho: 14 },
+              { header: "Año", valor: (m) => m.anio, ancho: 7 },
+              { header: "Fecha", valor: (m) => m.fecha, ancho: 12 },
+              { header: "Tipo", valor: (m) => m.tipo_mtto, ancho: 14 },
+              { header: "Estatus", valor: (m) => m.estatus, ancho: 12 },
+              { header: "Descripción", valor: (m) => m.descripcion, ancho: 45 },
+              { header: "Proveedor", valor: (m) => m.proveedor, ancho: 28 },
+              { header: "Costo", valor: (m) => (m.costo != null ? Number(m.costo) : null), ancho: 14, numFmt: '"$"#,##0.00' },
+              { header: "Moneda", valor: (m) => m.moneda || "MXP", ancho: 8 },
+              { header: "Notas", valor: (m) => m.notas, ancho: 30 },
+            ],
+            grupos: groupBys, etiquetasGrupo: Object.fromEntries(MTTO_GRUPOS.map((o) => [o.value, o.label])),
+            valorGrupo: (m, k) => (k === "_eco" ? veh(m).no_economico : k === "_cia" ? veh(m).compania : m[k]),
+          }).catch((e) => alert("No se pudo exportar: " + (e.message || e)));
+        }}>Exportar Excel</Button>
         <Button onClick={() => setEditando({})}>Nueva SMI</Button>
       </div>
 
@@ -27012,21 +27089,21 @@ function MantenimientosPanel({ vehiculos, mantenimientos, mantenimientosApi, per
         <EmptyState title="Sin SMI" body="No hay solicitudes de mantenimiento con los filtros actuales." />
       ) : (
         <div style={{ ...panelStyle, padding: 0, overflowX: "auto" }}>
-          <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12.5 }}>
+          <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12.5, tableLayout: "fixed",
+                          minWidth: 40 + 76 + COLS_MTTO_TABLA.reduce((s, [, k]) => s + colWidthsMtto.getWidth(k), 0) }}>
+            <colgroup>
+              <col style={{ width: 40 }} />
+              {COLS_MTTO_TABLA.map(([, k]) => <col key={k} style={{ width: colWidthsMtto.getWidth(k) }} />)}
+              <col style={{ width: 76 }} />
+            </colgroup>
             <thead>
               <tr>
                 <th style={{ ...thStyle, width: 40 }}>#</th>
-                <SortableTh label="Folio" sortKey="folio" sort={sort} setSort={setSort} />
-                <SortableTh label="Vehículo" sortKey="vehiculo" sort={sort} setSort={setSort} />
-                <SortableTh label="Compañía" sortKey="compania" sort={sort} setSort={setSort} />
-                <SortableTh label="Zona" sortKey="zona" sort={sort} setSort={setSort} />
-                <SortableTh label="Año" sortKey="anio" sort={sort} setSort={setSort} />
-                <SortableTh label="Fecha" sortKey="fecha" sort={sort} setSort={setSort} />
-                <SortableTh label="Tipo" sortKey="tipo_mtto" sort={sort} setSort={setSort} />
-                <SortableTh label="Estatus" sortKey="estatus" sort={sort} setSort={setSort} />
-                <SortableTh label="Descripción" sortKey="descripcion" sort={sort} setSort={setSort} />
-                <SortableTh label="Proveedor" sortKey="proveedor" sort={sort} setSort={setSort} />
-                <SortableTh label="Costo" sortKey="costo" sort={sort} setSort={setSort} sumLabel={totales} />
+                {COLS_MTTO_TABLA.map(([label, k]) => (
+                  <SortableTh key={k} label={label} sortKey={k} sort={sort} setSort={setSort}
+                    sumLabel={k === "costo" ? totales : undefined}
+                    width={colWidthsMtto.getWidth(k)} onResizeStart={(e) => colWidthsMtto.startResize(k, e)} />
+                ))}
                 <th style={{ ...thStyle, width: 76 }}>Acciones</th>
               </tr>
             </thead>

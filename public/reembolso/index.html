@@ -275,6 +275,10 @@ table.fijo .tagauto{display:none}
 .colpanel label{flex:1;display:flex;gap:7px;align-items:center;color:var(--ink);cursor:pointer;font-size:13px}
 .colpanel .mv{border:1px solid var(--line);background:var(--surface);border-radius:5px;width:24px;height:22px;padding:0;font-size:10px;line-height:1}
 .colpanel .mv:disabled{opacity:.35;cursor:default}
+tr.asigsel td{background:var(--accent-soft)}
+tr.asigrow td{background:var(--accent-soft);padding-top:4px}
+.asigbox{display:flex;flex-wrap:wrap;gap:8px 10px;align-items:center;font-size:13px}
+.asigbox select[data-asigcargo]{max-width:560px;flex:1 1 320px}
 .grppanel{min-width:340px;padding:12px 14px}
 .grphead{display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;font-size:12px}
 .grphead span{display:flex;gap:10px}
@@ -1002,7 +1006,13 @@ function calcular() {
   // uso de cada documento
   const uso = new Map();
   filas.forEach(f => { f.a.docs.forEach(d => uso.set(d, { f, rol: "principal" })); f.a.soporte.forEach(d => uso.set(d, { f, rol: "soporte" })); });
-  S.R = { filas, uso, crUsados, rfcPropio };
+  // Todos los gastos a los que está ligado cada documento (uno puede respaldar varios).
+  const usos = new Map();
+  filas.forEach(f => [...f.a.docs.map(d => [d, "principal"]), ...f.a.soporte.map(d => [d, "soporte"])].forEach(([d, rol]) => {
+    if (!usos.has(d)) usos.set(d, []);
+    if (!usos.get(d).some(u => u.f === f)) usos.get(d).push({ f, rol });
+  }));
+  S.R = { filas, uso, usos, crUsados, rfcPropio };
 }
 
 /* ================= carga y paquetes ================= */
@@ -1793,8 +1803,9 @@ function renderDesc() {
 /* ================= versión ================= */
 // Cambiar APP_VERSION en cada entrega (año.mes.día y un consecutivo del día) y anotar el cambio
 // en CAMBIOS. La app compara su versión con la del archivo publicado y avisa si ya hay otra.
-const APP_VERSION = "2026.12.18-4";
+const APP_VERSION = "2026.12.18-5";
 const CAMBIOS = [
+  ["2026.12.18-5", "Documentos: botón «Asignar» para ligar un documento a un gasto (como comprobante o soporte). Un comprobante puede quedar ligado a varios gastos."],
   ["2026.12.18-4", "Agregar factura en la ficha del gasto ya no borra lo que estaba ligado: se suma a los comprobantes que tiene."],
   ["2026.12.18-3", "Documentos: columnas con ancho ajustable, orden por encabezado, selector de columnas y Agrupar por de hasta 3 niveles (estado de uso, tipo, emisor, carpeta, cargo, extensión), con total por grupo."],
   ["2026.12.18-2", "Agrupar por en un solo control, como en Presupuestos: botón «Agrupar por / Agrupado por …» con panel de hasta 3 niveles (campo, A→Z / Z→A, quitar), «+ Añadir subgrupo», Contraer todo y Expandir todos. Se recuerda en este navegador."],
@@ -2775,8 +2786,9 @@ function filaDoc(d, R) {
     tipo = d.rep ? "PDF del CFDI" : d.pase ? "Estado PASE" : d.cfdiPdf ? "PDF de CFDI sin XML" : d.vacio ? "PDF escaneado" : d.recibo ? "Recibo de pago" : "Factura / PDF";
     emisor = d.rep ? d.rep.emisor : d.factura ? `Factura ${d.factura}` : "";
   } else tipo = d.kind === "listado" ? "Listado AMEX" : d.kind === "imagen" ? "Imagen" : "Otro archivo";
-  const u = R.uso.get(d) || (d.rep && R.uso.get(d.rep));
+  const us = R.usos.get(d) || (d.rep && R.usos.get(d.rep)) || [], u = us[0];
   if (u) cargo = `${fFecha(u.f.cg.compra)} · ${u.f.cg.descripcion} · ${fmt(u.f.cg.importe)}`;
+  const quien = x => `${x.f.cg.descripcion} (${fFecha(x.f.cg.compra)}, ${fmt(x.f.cg.importe)})`;
   if (d.kind === "cfdi" && d.cruces) {
     const en = d.cruces.filter(x => R.crUsados.has(x)), fuera = d.cruces.filter(x => !R.crUsados.has(x));
     uso = `${en.length} de ${d.cruces.length} cruces en este corte (${fmt(en.reduce((s, x) => s + x.total, 0))})${fuera.length ? `; ${fuera.length} fuera del corte por ${fmt(fuera.reduce((s, x) => s + x.total, 0))}` : ""}`;
@@ -2785,12 +2797,43 @@ function filaDoc(d, R) {
   } else if (d.kind === "listado") { uso = "Lista de cargos del paquete"; estadoUso = "Listado AMEX"; }
   else if (d.rep) { uso = `Acompaña a ${basename(d.rep.path)}`; estadoUso = u ? (u.rol === "soporte" ? "Soporte" : "Respalda un cargo") : "Sin asignar"; }
   else if (d.dupDe) { uso = `Duplicado de ${d.dupDe.path}`; cls = "warn"; estadoUso = "Duplicado"; }
-  else if (u) { uso = `${u.rol === "soporte" ? "Soporte de" : "Respalda"} ${u.f.cg.descripcion} (${fFecha(u.f.cg.compra)}, ${fmt(u.f.cg.importe)})`; estadoUso = u.rol === "soporte" ? "Soporte" : "Respalda un cargo"; }
+  else if (us.length > 1) { uso = `Ligado a ${us.length} cargos: ${us.map(x => (x.rol === "soporte" ? "soporte de " : "") + quien(x)).join("; ")}`; estadoUso = "Respalda varios cargos"; }
+  else if (u) { uso = `${u.rol === "soporte" ? "Soporte de" : "Respalda"} ${quien(u)}`; estadoUso = u.rol === "soporte" ? "Soporte" : "Respalda un cargo"; }
   else { uso = "Sin asignar a ningún cargo"; cls = "bad"; estadoUso = "Sin asignar"; }
   const i = d.path.lastIndexOf("/"), carpeta = i > 0 ? d.path.slice(0, i) : "";
   const ext = (d.path.match(/\.([^./]+)$/)?.[1] || "sin extensión").toLowerCase();
-  return { d, tipo, emisor, monto, total, uso, cls, estadoUso, cargo, carpeta, ext,
+  return { d, tipo, emisor, monto, total, uso, cls, estadoUso, cargo, carpeta, ext, us,
     texto: [d.path, tipo, emisor, monto, uso, estadoUso].join(" ") };
+}
+// «Asignar» en Documentos: liga el documento a un gasto como comprobante (se suma a lo que el gasto
+// ya tiene) o como soporte. Un comprobante puede respaldar varios gastos; si cuadra con la suma, el
+// importe y los impuestos se reparten entre ellos.
+const asignable = d => d.kind !== "listado" && !d.dupDe && !(d.kind === "cfdi" && (/PASE/i.test(d.emisor) || d.cruces));
+function pickerAsignar(x, nCols) {
+  const d = x.d, base = d.rep || d, total = base.kind === "cfdi" && base.moneda === "MXN" ? base.total : null;
+  const ligados = new Set(x.us.map(u => u.f.cg.id));
+  const cs = S.R.filas.filter(f => f.estado !== "fuera").map(f => ({ f, igual: total != null && Math.abs(f.cg.importe - total) <= TOL }))
+    .sort((p, q) => q.igual - p.igual || p.f.cg.compra - q.f.cg.compra);
+  const op = ({ f, igual }) => `<option value="${f.cg.id}" ${ligados.has(f.cg.id) ? "disabled" : ""}>${igual ? "★ " : ""}${fFecha(f.cg.compra)} · ${esc(f.cg.descripcion)} · ${fmt(f.cg.importe)} · ${esc(ESTADOS[f.estado].t)}${ligados.has(f.cg.id) ? " (ya ligado)" : ""}</option>`;
+  return `<tr class="asigrow"><td colspan="${nCols}"><div class="asigbox">
+    <span>Asignar <b>${esc(basename(d.path))}</b>${total != null ? ` (${fmt(total)})` : ""} a</span>
+    <select data-asigcargo><option value="">Elige el gasto…</option>${cs.map(op).join("")}</select>
+    <select data-asigrol><option value="comp">como comprobante</option><option value="sop">como soporte</option></select>
+    <button class="btn small primary" data-asigok="${d.id}">Asignar</button><button class="btn small" data-asigno>Cancelar</button>
+    ${x.us.length ? `<span class="sub">Ya está ligado a ${x.us.length === 1 ? "un gasto" : `${x.us.length} gastos`}; lo conserva y se agrega a este.</span>` : total != null && cs.some(c => c.igual) ? `<span class="sub">★ mismo importe que el documento.</span>` : ""}
+  </div></td></tr>`;
+}
+function asignarDoc(id, cid, rol) {
+  return tarea(async () => {
+    const d = S.docs.find(x => x.id === id), f = S.R.filas.find(x => x.cg.id === cid);
+    if (!d || !f) return;
+    // Si ya respalda otro gasto por empate automático, ese gasto se fija a mano para no perderlo.
+    for (const u of S.R.usos.get(d.rep || d) || []) if (u.rol === "principal" && !(u.f.cg.id in S.manual)) asignarACargo(u.f.cg.id, []);
+    if (rol === "sop") agregarSoporte(cid, [d]); else asignarACargo(cid, [d]);
+    S.asignandoDoc = null;
+    await sincronizar();
+    aviso(`${basename(d.path)} quedó ligado a «${f.cg.descripcion}» (${fFecha(f.cg.compra)}, ${fmt(f.cg.importe)}).`);
+  });
 }
 function pintarDocs() {
   const R = S.R, t = "docs", vis = colsVisibles(t), cp = prefsCols(t);
@@ -2807,7 +2850,7 @@ function pintarDocs() {
   const ids = [];
   const bloque = (fs, nivel, ruta) => {
     const g = GRUPOS_DOCS[niveles[nivel]];
-    if (!g) return fs.map(x => `<tr>${vis.map(c => CELDA_DOCS[c.k](x)).join("")}<td><span class="acc" style="display:flex;gap:4px">${x.d.kind === "pdf" ? `<button class="btn small" data-ver="${x.d.id}">Ver</button>` : ""}${x.d.kind !== "listado" ? `<button class="btn small" data-sust="${x.d.id}">Sustituir</button><button class="btn small" data-quitar="${x.d.id}">Quitar</button>` : ""}</span></td></tr>`).join("");
+    if (!g) return fs.map(x => `<tr class="${S.asignandoDoc === x.d.id ? "asigsel" : ""}">${vis.map(c => CELDA_DOCS[c.k](x)).join("")}<td><span class="acc" style="display:flex;gap:4px">${asignable(x.d) ? `<button class="btn small ${x.us.length ? "" : "primary"}" data-asigdoc="${x.d.id}" title="Ligar este documento a un gasto; puede respaldar más de uno">Asignar</button>` : ""}${x.d.kind === "pdf" ? `<button class="btn small" data-ver="${x.d.id}">Ver</button>` : ""}${x.d.kind !== "listado" ? `<button class="btn small" data-sust="${x.d.id}">Sustituir</button><button class="btn small" data-quitar="${x.d.id}">Quitar</button>` : ""}</span></td></tr>${S.asignandoDoc === x.d.id ? pickerAsignar(x, nCols) : ""}`).join("");
     const mapa = new Map();
     fs.forEach(x => { const k = g.key(x); if (!mapa.has(k)) mapa.set(k, []); mapa.get(k).push(x); });
     const gdir = S.gruposDocs[nivel]?.dir === "desc" ? -1 : 1;
@@ -2834,6 +2877,13 @@ function pintarDocs() {
 }
 function enlazarDocs(ids) {
   const v = $("#view");
+  v.querySelectorAll("[data-asigdoc]").forEach(b => b.onclick = e => { e.stopPropagation(); S.asignandoDoc = S.asignandoDoc === b.dataset.asigdoc ? null : b.dataset.asigdoc; renderDocs(); });
+  v.querySelector("[data-asigno]")?.addEventListener("click", () => { S.asignandoDoc = null; renderDocs(); });
+  v.querySelector("[data-asigok]")?.addEventListener("click", e => {
+    const box = e.target.closest(".asigbox"), cid = box.querySelector("[data-asigcargo]").value;
+    if (!cid) { box.querySelector("[data-asigcargo]").focus(); return; }
+    asignarDoc(e.target.dataset.asigok, cid, box.querySelector("[data-asigrol]").value);
+  });
   enlazarAcciones(v);
   enlazarBusqueda("qDocs", renderDocs);
   enlazarColumnas(v, "docs");

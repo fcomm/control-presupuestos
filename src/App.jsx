@@ -403,8 +403,9 @@ const uid = () => {
 // MINOR = feature nueva, PATCH = fix/ajuste menor. Se muestra en el header de
 // la app y debe ir en el nombre del archivo que se comparte (App-v1.5.0.jsx).
 // ----------------------------------------------------------------------
-const APP_VERSION = "3.104.0";
+const APP_VERSION = "3.105.0";
 const CHANGELOG = [
+  { v: "3.105.0", desc: "Drive: se reconoce la carpeta del proveedor aunque tenga la fecha antepuesta (“101226 00351 LUIS BORIOLI”); antes se tomaba la fecha como código SAE y se creaba otra carpeta. Aplica al crear la carpeta de la transacción, a Escanear y ligar y al Reconocer archivos." },
   { v: "3.104.0", desc: "Vehículos: texto predictivo en el diálogo del vehículo (fabricante, modelo según el fabricante, subtipo, edo. de placas, tipo de carga, uso, adaptaciones y actividad) con los valores que ya existen en la base." },
   { v: "3.103.0", desc: "Vehículos: un solo listado con la renovación de seguro 2027 por unidad (Renovar / No renovar / Sin definir) — columna editable en Flotilla, filtro, Agrupar por, formulario y Excel." },
   { v: "3.102.0", desc: "Vehículos: listado único con la relación de detalle 2027 — nuevos campos Edo. placas, combustible, adaptaciones, tipo de carga, uso y actividad en el formulario, columnas de Flotilla y Agrupar por." },

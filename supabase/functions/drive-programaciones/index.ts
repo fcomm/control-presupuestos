@@ -5,12 +5,11 @@
 // y copia ahí sus archivos (factura, XML, soportes, cotización, comprobante y
 // los de su Solicitud). También liga una carpeta que alguien creó a mano.
 //
-// Secretos (Supabase › Edge Functions › Secrets):
-//   GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET          del client_secret / token.json
-//   GOOGLE_REFRESH_TOKEN_<UNIDAD>  (p. ej. _OSB)    o GOOGLE_REFRESH_TOKEN para todas
+// Credenciales de Google: ver google.ts.
 // Corre con la sesión de quien la llama: los permisos (RLS) son los de la app.
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "npm:@supabase/supabase-js@2";
+import { Falla, tokenDe, tokens } from "./google.ts";
 
 const CORS = {
   "Access-Control-Allow-Origin": "*",
@@ -36,35 +35,7 @@ const limpiarNombre = (s: string) =>
   String(s || "").replace(/[\\/:*?"<>|\r\n\t]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 120);
 const esc = (s: string) => s.replace(/\\/g, "\\\\").replace(/'/g, "\\'");
 
-class Falla extends Error {}
 
-// ---------- Google ----------
-// v3.70.0: el token de acceso se guarda con su vencimiento (antes se quedaba en memoria
-// mientras la función siguiera viva, aunque se hubiera cambiado el secreto).
-const tokens = new Map<string, { tk: string; vence: number; refresh: string }>();
-async function tokenDe(unidad: string) {
-  const refreshAct = (Deno.env.get(`GOOGLE_REFRESH_TOKEN_${unidad}`) || Deno.env.get("GOOGLE_REFRESH_TOKEN") || "").trim();
-  const c = tokens.get(unidad);
-  if (c && c.vence > Date.now() + 60_000 && c.refresh === refreshAct) return c.tk;
-  const limpio = (v?: string) => (v || "").trim().replace(/^["']+|["']+$/g, "");
-  const id = limpio(Deno.env.get("GOOGLE_CLIENT_ID"));
-  const secret = limpio(Deno.env.get("GOOGLE_CLIENT_SECRET"));
-  const refresh = limpio(Deno.env.get(`GOOGLE_REFRESH_TOKEN_${unidad}`) || Deno.env.get("GOOGLE_REFRESH_TOKEN"));
-  if (!id || !secret || !refresh) {
-    throw new Falla(`Falta configurar la conexión a Google de ${unidad}: secretos GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET y GOOGLE_REFRESH_TOKEN_${unidad} en Supabase › Edge Functions › Secrets.`);
-  }
-  const r = await fetch("https://oauth2.googleapis.com/token", {
-    method: "POST",
-    headers: { "Content-Type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams({ client_id: id, client_secret: secret, refresh_token: refresh, grant_type: "refresh_token" }),
-  });
-  const d = await r.json().catch(() => ({}));
-  if (!r.ok || !d.access_token) {
-    throw new Falla(`Google rechazó la conexión de ${unidad} (${d.error || r.status}${d.error_description ? ": " + d.error_description : ""}). Revisa los secretos o vuelve a autorizar la cuenta.`);
-  }
-  tokens.set(unidad, { tk: d.access_token, vence: Date.now() + (Number(d.expires_in) || 3000) * 1000, refresh: refreshAct });
-  return d.access_token as string;
-}
 
 async function g(unidad: string, url: string, init: RequestInit = {}) {
   const tk = await tokenDe(unidad);
@@ -178,12 +149,18 @@ async function rutaEsperada(sb: ReturnType<typeof createClient>, tx: Tx, unidad:
    - día: cualquier carpeta cuyo nombre contenga el DDMMAA ("101226", "Pagos OSB 101226")
    - proveedor: por su número SAE, con guion o espacio ("00002 CTM", "3181- GUSTAVO…",
      "REVISANDO (00325-ORACLE…)"), y también directo bajo el día cuando no hay región. */
-const saeDeNombre = (n: string) => { const m = String(n || "").match(/(\d{1,6})/); return m ? Number(m[1]) : NaN; };
+/* v3.105.0: hay carpetas de proveedor con la fecha antepuesta ("101226 00351 LUIS BORIOLI"). La fecha
+   no es el código SAE: se brinca y se toma el número que sigue. */
+const FECHA_ANTES_PROV = /^\s*\d{6}\s*[-_\s]+\s*(?=\d{1,6}\s*[-_\s]+\s*\D)/;
+const sinFechaProv = (n: string) => String(n || "").replace(FECHA_ANTES_PROV, "");
+const saeDeNombre = (n: string) => { const m = sinFechaProv(n).match(/(\d{1,6})/); return m ? Number(m[1]) : NaN; };
 async function buscarDia(unidad: string, padre: string, dia6: string) {
   return (await hijas(unidad, padre)).find((c) => (String(c.name).match(/\d{6}/) || [])[0] === dia6) || null;
 }
 async function buscarProveedor(unidad: string, padre: string, sae: number) {
-  return (await hijas(unidad, padre)).find((c) => saeDeNombre(c.name) === sae) || null;
+  const hs = (await hijas(unidad, padre)).filter((c) => saeDeNombre(c.name) === sae);
+  // Si hay una sin fecha y otra con fecha, primero la de formato normal.
+  return hs.find((c) => !FECHA_ANTES_PROV.test(c.name)) || hs[0] || null;
 }
 type Ruta = { niveles: string[]; anio: number; mes: string; dia6: string; region: string; sae: number; provNombre: string };
 /* Recorre (y si crear=true, completa) la ruta hasta la carpeta del proveedor. */
@@ -412,7 +389,7 @@ async function meses(sb: ReturnType<typeof createClient>, unidad: string) {
 }
 /* Un mes: día / región / proveedor, con las subcarpetas de cada proveedor y cuántos archivos sueltos tiene. */
 type Nodo = { id: string; name: string; webViewLink?: string };
-const esProvCarpeta = (n: string) => /^\s*(REVISANDO\s*\(\s*)?\d{1,6}/i.test(n);
+const esProvCarpeta = (n: string) => /^\s*(REVISANDO\s*\(\s*)?\d{1,6}/i.test(sinFechaProv(n));
 async function escanearMes(sb: ReturnType<typeof createClient>, unidad: string, mesId: string) {
   await raizDe(sb, unidad);
   const dias = (await hijas(unidad, mesId)).filter((d) => /\d{6}/.test(d.name));
@@ -455,7 +432,7 @@ async function escanearCarpeta(sb: ReturnType<typeof createClient>, unidad: stri
     p = (m.parents || [])[0];
   }
   if (p !== raiz) throw new Falla("Esa carpeta no está dentro de la raíz de Programaciones de Pago.");
-  const iDia = cadena.findIndex((c) => /(^|\D)\d{6}(\D|$)/.test(c.name) && !/^\s*(REVISANDO\s*\(\s*)?\d{1,5}\s*[-\s]/i.test(c.name));
+  const iDia = cadena.findIndex((c) => /(^|\D)\d{6}(\D|$)/.test(c.name) && !/^\s*(REVISANDO\s*\(\s*)?\d{1,5}\s*[-\s]/i.test(c.name) && !FECHA_ANTES_PROV.test(c.name));
   if (iDia < 0) return { ok: true, nivel: "arriba", cadena: cadena.map((c) => ({ id: c.id, nombre: c.name })) };
   const dia = cadena[iDia];
   const resto = cadena.slice(iDia + 1);

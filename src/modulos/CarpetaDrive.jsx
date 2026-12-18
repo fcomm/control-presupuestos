@@ -314,7 +314,7 @@ function cruzar({ entradas, ligadas, transacciones, proveedores, gruposZona }) {
   for (const e of entradas) {
     const fecha = fechaDeCarpeta(e.dia);
     // "00002-CTM", "00002 CTM", "3181- GUSTAVO…", "REVISANDO (00325-ORACLE…)"
-    const m = String(e.proveedor.nombre).match(/(\d{1,6})\s*[-\s]\s*([^)]*)/);
+    const m = sinFechaProv(e.proveedor.nombre).match(/(\d{1,6})\s*[-\s]\s*([^)]*)/);
     const sae = m ? String(Number(m[1])) : "";
     const provNombre = m ? m[2].trim() : e.proveedor.nombre;
     const delDia = transacciones.filter((t) => !t.cancelada_en && t.dia === fecha && !txLigadas.has(t.id));
@@ -559,8 +559,11 @@ function parseCompraAspel(items) {
 const b64aBytes = (b64) => { const s = atob(b64); const u = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) u[i] = s.charCodeAt(i); return u; };
 /* Nombre de carpeta de proveedor ("00003 INTEGRON", "3-TELEFONOS…", "REVISANDO (00325-…)"),
    sin confundirlo con el mes ("12-DIC"), el año o el día ("Pagos CTM 151226"). */
+/* v3.105.0: carpeta de proveedor con la fecha antepuesta ("101226 00351 LUIS BORIOLI"): la fecha se brinca. */
+const FECHA_ANTES_PROV = /^\s*\d{6}\s*[-_\s]+\s*(?=\d{1,6}\s*[-_\s]+\s*\D)/;
+const sinFechaProv = (n) => String(n || "").replace(FECHA_ANTES_PROV, "");
 const esMesNombre = (n) => /^\s*\d{1,2}\s*[-_ ]\s*[A-Za-zÁÉÍÓÚáéíóú]{3,}\.?\s*$/.test(String(n || ""));
-const esProvNombre = (n) => /^\s*(REVISANDO\s*\(\s*)?\d{1,6}\s*[-\s]/i.test(String(n || "")) && !esMesNombre(n) && !/\d{6}/.test(String(n || "")) && !/^\d{4}$/.test(String(n || "").trim());
+const esProvNombre = (n) => { const s = sinFechaProv(n); return /^\s*(REVISANDO\s*\(\s*)?\d{1,6}\s*[-\s]/i.test(s) && !esMesNombre(s) && !/\d{6}/.test(s) && !/^\d{4}$/.test(s.trim()); };
 const sumarDias = (iso, d) => { const x = new Date(iso + "T12:00:00"); x.setDate(x.getDate() + d); return x.toISOString().slice(0, 10); };
 const pareceCompra = (n) => /^[A-Z]{0,3}\d{5,}\.pdf$/i.test(n) || /compra|aspel|orden|^PP[_ -]|\bSPP\b|solicitud/i.test(n);
 
@@ -1050,7 +1053,7 @@ function LigarCarpetaModal({ unidad, carpeta, ruta, transacciones, proveedores, 
   const fecha = nombres.map(fechaDeCarpeta).find((f) => f && Number(f.slice(5, 7)) >= 1 && Number(f.slice(5, 7)) <= 12) || "";
   const iProv = nombres.findIndex(esProvNombre);
   const provCarpeta = iProv >= 0 ? nombres[iProv] : "";
-  const mSae = provCarpeta.match(/(\d{1,6})\s*[-\s]\s*(.*)$/);
+  const mSae = sinFechaProv(provCarpeta).match(/(\d{1,6})\s*[-\s]\s*(.*)$/);
   const sae = mSae ? String(Number(mSae[1])) : "";
   const provTxt = mSae ? mSae[2].replace(/[()]/g, " ").trim() : "";
   const region = iProv > 0 && !/\d{6}/.test(nombres[iProv - 1]) ? nombres[iProv - 1] : "";
@@ -1324,6 +1327,7 @@ function ArbolDrive({ unidad, transacciones = [], proveedores = [], onCrearTrans
     const n = it.nombre || "";
     if (/^\d{4}$/.test(n)) return "🗂️";
     if (/^\d{1,2}\s*-\s*[A-Za-zÁÉÍÓÚáéíóú]{3}/.test(n)) return "🗓️";
+    if (FECHA_ANTES_PROV.test(n)) return "🏢";
     if (/\d{6}/.test(n) && !/^\d{1,5}\s*-?\s*[A-Za-z]/.test(n)) return "📅";
     if (/^\d{1,5}\s*-?\s*\S/.test(n) || /REVISANDO/i.test(n)) return "🏢";
     if (/^(QRO|zona|regi[oó]n|norte|sur|centro|golfo|sureste)/i.test(n)) return "📍";

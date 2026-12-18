@@ -146,6 +146,19 @@ tr.grp .dim{font-weight:400;font-size:12.5px;margin-left:4px}
 tr.det>td{background:var(--sunk);padding:0;border-bottom:1px solid var(--line)}
 .panel{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(280px,.85fr);gap:18px;padding:16px 18px 18px 22px;border-left:4px solid var(--st)}
 .panel h3{font:600 15px/1.3 var(--font-c);margin:0 0 8px}
+.panel.simple{display:block}
+.panel.simple .flist{margin-top:8px}
+.resum{display:flex;flex-wrap:wrap;gap:6px 22px;align-items:baseline;font-size:14px;color:var(--muted)}
+.resum b{color:var(--ink);font-variant-numeric:tabular-nums;margin-left:4px}
+.resum .difn,.resum b.difn{color:var(--dif)} .resum .okn,.resum b.okn{color:var(--ok,#2e7d32)}
+.adds{display:flex;flex-wrap:wrap;gap:10px;margin-top:12px}
+.adds .addcargo{margin-top:0;flex:1 1 260px}
+details.fiscal{margin-top:14px;border-top:1px solid var(--line);padding-top:8px}
+details.fiscal > summary{cursor:pointer;font-size:13px;color:var(--muted);user-select:none}
+details.fiscal[open] > summary{margin-bottom:10px}
+.fiscalgrid{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(260px,.85fr);gap:18px}
+.fiscalgrid .full{grid-column:1/-1}
+@media (max-width:900px){.fiscalgrid{grid-template-columns:1fr}}
 .kv{display:grid;grid-template-columns:auto 1fr;gap:3px 14px;font-size:13.5px;margin:0}
 .kv dt{color:var(--muted)}
 .kv dd{margin:0;word-break:break-word}
@@ -156,6 +169,7 @@ tr.det>td{background:var(--sunk);padding:0;border-bottom:1px solid var(--line)}
 .flist .path{word-break:break-all;flex:1}
 .flist .monto{white-space:nowrap;text-align:right;min-width:96px;font-variant-numeric:tabular-nums}
 .flist .monto small{display:block;color:var(--muted);font-size:11px}
+.flist .monto.otro,.flist .monto.otro small{color:var(--dif)}
 .warns{margin:10px 0 0;padding:0;list-style:none;font-size:13px}
 .warns li{padding:5px 9px;border-radius:6px;margin-top:5px}
 .warns li.w{background:var(--warn-soft);color:var(--warn)}
@@ -908,7 +922,9 @@ function calcular() {
       } else if (a.parte) { tax = escala(t, a.parte.f); totalDoc = tax.total; totalDocOrig = t.total; }
       else { tax = t; totalDoc = t.total; }
       estado = Math.abs(totalDoc - cg.importe) <= TOL ? "ok" : "dif";
-      if (cs.length > 1) notas.push(["i", `${cs.length} CFDI del mismo emisor suman el cargo`]);
+      const emisores = [...new Map(cs.map(c => [c.rfc, c])).values()];
+      if (emisores.length > 1) notas.unshift(["b", `Los ${cs.length} CFDI son de ${emisores.length} emisores distintos (${emisores.map(c => `${c.emisor} ${c.rfc}`).join("; ")}). Revisa que todos sean de este cargo; con «Desligar» sacas el que no corresponda sin borrarlo.`]);
+      else if (cs.length > 1) notas.push(["i", `${cs.length} CFDI del mismo emisor ${Math.abs(totalDoc - cg.importe) <= TOL ? "suman el cargo" : "asignados a este cargo"}`]);
       for (const c of cs) {
         if (rfcPropio && c.receptorRfc !== rfcPropio) notas.push(["b", `CFDI emitido al RFC ${c.receptorRfc}, no a ${rfcPropio}`]);
         if (c.metodo === "PPD") notas.push(["w", "Método de pago PPD: requiere complemento de pago"]);
@@ -947,7 +963,10 @@ function calcular() {
     if (Math.abs(dif) > TOL) notas.unshift(["b", `El comprobante suma ${fmt(totalDoc)}: ${fmt(Math.abs(dif))} ${dif > 0 ? "más" : "menos"} que el cargo`]);
     else if (Math.abs(dif) >= .005) notas.push(["i", `Diferencia de centavos contra AMEX: ${fmt(dif)}`]);
     if (!fuera) verificar(cg, a, doc, notas);
-    const fila = { cg, a, estado, tax, doc, totalDoc, totalDocOrig, monedaDoc, dif, notas, trat };
+    // Monto respaldado por comprobantes: el total de los CFDI o del estado PASE; un PDF sin XML,
+    // una factura extranjera o un escaneado respaldan el cargo completo; sin documento, nada.
+    const comprobado = fuera || !a.principal ? 0 : (a.tipo === "cfdi" || a.tipo === "pase") && totalDoc != null ? totalDoc : cg.importe;
+    const fila = { cg, a, estado, tax, doc, totalDoc, totalDocOrig, monedaDoc, dif, notas, trat, comprobado };
     fila.emisor = emisorDe(fila); fila.prov = claveDe(fila.emisor); fila.cc = fuera ? null : ccDe(fila); fila.desc = fuera ? null : descDe(fila);
     return fila;
   });
@@ -1159,10 +1178,19 @@ function agregarSoporte(cid, nuevos) {
   delete S.excluir[cid];
   S.abiertos.add(cid);
 }
+// Desligar: el archivo deja de pertenecer a este gasto (soporte o comprobante asignado a mano),
+// sin borrarlo. Un XML se va con sus PDF y viceversa. Si el gasto se queda sin nada asignado a
+// mano, vuelve a Automático; lo desligado queda libre para empatar con otro cargo.
 function desligarSoporte(cid, id) {
   return tarea(async () => {
-    S.soporte[cid] = (S.soporte[cid] || []).filter(x => x !== id);
-    if (!S.soporte[cid].length) delete S.soporte[cid];
+    const d = S.docs.find(x => x.id === id);
+    const c = d?.kind === "cfdi" ? d : d?.rep || S.docs.find(x => x.kind === "cfdi" && x.pdfs?.includes(d));
+    const fuera = new Set([id, ...(c ? [c.id, ...(c.pdfs || []).map(x => x.id)] : [])]);
+    for (const m of [S.soporte, S.manual]) {
+      if (!m[cid]) continue;
+      m[cid] = m[cid].filter(x => !fuera.has(x));
+      if (!m[cid].length) delete m[cid];
+    }
     await sincronizar();
   });
 }
@@ -1747,8 +1775,10 @@ function renderDesc() {
 /* ================= versión ================= */
 // Cambiar APP_VERSION en cada entrega (año.mes.día y un consecutivo del día) y anotar el cambio
 // en CAMBIOS. La app compara su versión con la del archivo publicado y avisa si ya hay otra.
-const APP_VERSION = "2026.12.14-0";
+const APP_VERSION = "2026.12.18-1";
 const CAMBIOS = [
+  ["2026.12.18-1", "Vista simple: columna Comprobado (también en grupos y totales), menos columnas de inicio y ficha con resumen, documentos con su monto y el detalle fiscal plegado."],
+  ["2026.12.18-0", "Aviso cuando un gasto tiene CFDI de emisores distintos (con el emisor en cada factura) y «Desligar» para sacar una factura asignada a mano sin borrarla."],
   ["2026.12.14-0", "En la ficha del gasto, cada factura muestra su monto y folio junto a su archivo."],
   ["2026.11.18-2", "Soporte adicional por gasto (SMI, solicitud…): se agrega sin quitar el comprobante y va al ZIP como «…-Soporte»."],
   ["2026.11.18-1", "Número de versión y aviso cuando hay una versión nueva publicada."],
@@ -2239,6 +2269,7 @@ const COLUMNAS = [
   { k: "desc", t: "Cargo AMEX", v: f => f.cg.descripcion },
   { k: "nota", t: "Nota", v: f => f.cg.nota },
   { k: "importe", t: "Importe", n: 1, v: f => f.cg.importe },
+  { k: "compr", t: "Comprobado", n: 1, v: f => f.comprobado },
   { k: "comp", t: "Comprobante", v: f => emisorCorto(f) },
   { k: "clave", t: "Clave SAE", v: f => f.prov?.clave ? (isNaN(+f.prov.clave) ? f.prov.clave : +f.prov.clave) : "\uffff" },
   { k: "cc", t: "Centro de costo", v: f => f.cc?.c || "\uffff" },
@@ -2266,7 +2297,7 @@ const GRUPOS = {
 const cmpVal = (a, b) => typeof a === "number" && typeof b === "number" ? a - b : String(a ?? "").localeCompare(String(b ?? ""), "es", { numeric: true, sensitivity: "base" });
 const sumas = fs => {
   const act = fs.filter(f => f.estado !== "fuera"), s = k => act.reduce((t, f) => t + k(f), 0);
-  return { n: fs.length, fuera: fs.length - act.length, importe: s(f => f.cg.importe), base: s(f => baseT(f.tax)), iva: s(f => ivaT(f.tax)), sin: s(f => sinT(f.tax)), dif: s(f => f.dif) };
+  return { n: fs.length, fuera: fs.length - act.length, importe: s(f => f.cg.importe), compr: s(f => f.comprobado), base: s(f => baseT(f.tax)), iva: s(f => ivaT(f.tax)), sin: s(f => sinT(f.tax)), dif: s(f => f.dif) };
 };
 
 /* Búsqueda: como en las otras apps, mira todas las columnas que se ven (más RFC, folio, UUID y archivos), sin distinguir mayúsculas ni acentos. */
@@ -2303,8 +2334,9 @@ function enlazarBusqueda(campo, repintar, limpiarMas) {
 /* Como en las otras apps: se guarda lo ESCONDIDO (una columna nueva nace visible), la búsqueda
    y el reporte siguen usando todas las columnas, y nunca se pueden esconder todas. Los anchos se
    congelan al primer arrastre y un doble clic en cualquier borde regresa al ancho automático. */
-const COLS_KEY = "amex.tabla.cargos";
-const TOTALES = { importe: "importe", base: "base", iva: "iva", sin: "sin", dif: "dif" };
+const COLS_KEY = "amex.tabla.cargos.v2";
+const OCULTAS_INICIO = ["nota", "base", "iva", "sin", "dif"]; // vista simple; se pueden mostrar en «Columnas»
+const TOTALES = { importe: "importe", compr: "compr", base: "base", iva: "iva", sin: "sin", dif: "dif" };
 function prefsCols() {
   if (!S.cols) {
     let g = {};
@@ -2312,7 +2344,7 @@ function prefsCols() {
     const todas = COLUMNAS.map(c => c.k);
     const orden = (g.orden || []).filter(k => todas.includes(k));
     todas.forEach((k, i) => { if (!orden.includes(k)) orden.splice(Math.min(i, orden.length), 0, k); });
-    S.cols = { orden, ocultas: new Set((g.ocultas || []).filter(k => todas.includes(k))), anchos: g.anchos || {} };
+    S.cols = { orden, ocultas: new Set((g.ocultas || OCULTAS_INICIO).filter(k => todas.includes(k))), anchos: g.anchos || {} };
   }
   return S.cols;
 }
@@ -2327,6 +2359,7 @@ const CELDA = {
   desc: f => `<td><div class="desc">${esc(f.cg.descripcion)}</div>${f.cg.montoExt ? `<div class="sub">${fmt(f.cg.montoExt)} ${esc(f.cg.monedaExt)}</div>` : ""}</td>`,
   nota: f => `<td>${f.cg.nota ? `<span class="note">${esc(f.cg.nota)}</span>` : ""}</td>`,
   importe: f => `<td class="n">${fmt(f.cg.importe)}</td>`,
+  compr: f => f.estado === "fuera" ? `<td class="n dim">—</td>` : `<td class="n ${Math.abs(f.comprobado - f.cg.importe) > TOL ? "difn" : ""}">${fmt(f.comprobado)}</td>`,
   comp: f => `<td><div>${esc(emisorCorto(f))}</div><div class="sub">${esc(tipoDoc(f))}${f.a.cruce ? `: ${esc(f.a.cruce.caseta)}, ${fFecha(f.a.cruce.fecha)} ${f.a.cruce.hora.slice(0, 5)}` : ""}</div></td>`,
   clave: f => `<td>${provCelda(f)}</td>`,
   cc: f => `<td style="white-space:nowrap">${ccSelect(f)}</td>`,
@@ -2346,7 +2379,7 @@ const conChevron = html => html.replace(/^<td([^>]*)>/, `<td$1><span class="chev
 function filaTotales(vis, etiqueta, val) {
   let lead = vis.findIndex(c => TOTALES[c.k]);
   if (lead < 0) lead = vis.length;
-  const celdas = vis.slice(lead).map(c => TOTALES[c.k] ? `<td class="n ${c.k === "dif" && Math.abs(val.dif) > TOL ? "difn" : c.k === "dif" ? "dim" : ""}">${val[TOTALES[c.k]] == null ? "" : (c.k === "importe" || val.fmtFull ? fmt : fmtZ)(val[TOTALES[c.k]])}</td>` : "<td></td>");
+  const celdas = vis.slice(lead).map(c => TOTALES[c.k] ? `<td class="n ${c.k === "dif" && Math.abs(val.dif) > TOL ? "difn" : c.k === "dif" ? "dim" : ""}">${val[TOTALES[c.k]] == null ? "" : (c.k === "importe" || c.k === "compr" || val.fmtFull ? fmt : fmtZ)(val[TOTALES[c.k]])}</td>` : "<td></td>");
   if (!lead) celdas[0] = celdas[0].replace(/^<td([^>]*)>/, `<td$1><div style="text-align:left">${etiqueta}</div>`);
   return (lead ? `<td colspan="${lead}">${etiqueta}</td>` : "") + celdas.join("");
 }
@@ -2523,18 +2556,31 @@ function detalleHtml(f) {
     ...a.docs.flatMap(d => d.kind === "cfdi" ? [[d, "XML del CFDI"], ...d.pdfs.map(p => [p, "PDF del CFDI"])] : [[d, a.tipo === "pase" ? "Estado PASE" : "Comprobante"]]),
     ...a.soporte.map(d => [d, a.soporteManual?.has(d) ? "Soporte adicional" : d.recibo ? "Recibo de pago" : "Soporte"]),
   ];
-  const acciones = d => `<span class="acc">${d.kind === "pdf" ? `<button class="btn small" data-ver="${d.id}">Ver</button>` : ""}${a.soporteManual?.has(d) ? `<button class="btn small" data-desligar="${d.id}" data-cargo="${cg.id}" title="Lo deja en _Sin asignar, sin borrarlo">Desligar</button>` : ""}${a.tipo !== "pase" ? `<button class="btn small" data-sust="${d.id}">Sustituir</button><button class="btn small" data-quitar="${d.id}">Quitar</button>` : ""}</span>`;
+  const acciones = d => `<span class="acc">${d.kind === "pdf" ? `<button class="btn small" data-ver="${d.id}">Ver</button>` : ""}${a.soporteManual?.has(d) || (a.manual && a.tipo !== "pase" && (a.docs.includes(d) || a.docs.some(x => x.pdfs?.includes(d)))) ? `<button class="btn small" data-desligar="${d.id}" data-cargo="${cg.id}" title="Lo quita de este gasto sin borrarlo; queda libre para otro cargo">Desligar</button>` : ""}${a.tipo !== "pase" ? `<button class="btn small" data-sust="${d.id}">Sustituir</button><button class="btn small" data-quitar="${d.id}">Quitar</button>` : ""}</span>`;
   // Monto de cada factura junto a su archivo (XML y su PDF), para ver cómo se compone el gasto.
   const cfdiDe = d => d.kind === "cfdi" ? d : a.docs.find(x => x.kind === "cfdi" && x.pdfs?.includes(d));
   const montoDe = d => {
     const c = cfdiDe(d);
+    if (!c && d === a.principal && f.comprobado) return `<span class="monto">${fmt(a.tipo === "pase" ? f.totalDoc : f.comprobado)}<small>${a.tipo === "pase" ? esc(a.cruce.caseta) : f.totalDocOrig != null && f.monedaDoc !== "MXN" ? `${fmt(f.totalDocOrig)} ${esc(f.monedaDoc)}` : a.parte ? `parte de ${fmt(a.parte.suma)}` : "cubre el cargo"}</small></span>`;
     if (!c || c.total == null) return "";
     const fol = `${c.serie || ""}${c.folio || ""}`.trim();
-    return `<span class="monto">${fmt(c.total)}${c.moneda && c.moneda !== "MXN" ? " " + esc(c.moneda) : ""}${fol ? `<small>${esc(fol)}</small>` : ""}</span>`;
+    const otroEmisor = a.cfdis.some(x => x.rfc !== c.rfc);
+    const det = [fol, otroEmisor ? (c.emisor || c.rfc).slice(0, 28) : ""].filter(Boolean).join(" · ");
+    return `<span class="monto${otroEmisor && c.rfc !== a.cfdis[0]?.rfc ? " otro" : ""}">${fmt(c.total)}${c.moneda && c.moneda !== "MXN" ? " " + esc(c.moneda) : ""}${det ? `<small>${esc(det)}</small>` : ""}</span>`;
   };
-  const conMonto = archivos.some(([d]) => cfdiDe(d));
+  const conMonto = archivos.some(([d]) => cfdiDe(d) || d === a.principal);
   const lista = archivos.length ? `<ul class="flist">${archivos.map(([d, rol]) => `<li><span class="role">${rol}</span><span class="path">${esc(d.path)}</span>${conMonto ? montoDe(d) || `<span class="monto"></span>` : ""}${acciones(d)}</li>`).join("")}</ul>` : "";
-  const warns = f.notas.length ? `<ul class="warns">${f.notas.map(([k, t]) => `<li class="${k}">${esc(t)}</li>`).join("")}</ul>` : "";
+  // Avisos (rojo y ámbar) a la vista; las notas informativas van al detalle fiscal.
+  const avisos = f.notas.filter(n => n[0] !== "i"), infos = f.notas.filter(n => n[0] === "i");
+  const warns = avisos.length ? `<ul class="warns">${avisos.map(([k, t]) => `<li class="${k}">${esc(t)}</li>`).join("")}</ul>` : "";
+  const warnsInfo = infos.length ? `<ul class="warns">${infos.map(([k, t]) => `<li class="${k}">${esc(t)}</li>`).join("")}</ul>` : "";
+  const falta = cg.importe - f.comprobado;
+  const resumen = f.estado === "fuera" ? `<div class="resum"><span>Fuera del reembolso</span></div>` : `<div class="resum">
+    <span>Cargo AMEX <b>${fmt(cg.importe)}</b></span>
+    <span>Comprobado <b class="${Math.abs(falta) > TOL ? "difn" : "okn"}">${fmt(f.comprobado)}</b></span>
+    ${Math.abs(falta) > TOL ? `<span class="difn">${falta > 0 ? "Falta" : "Sobra"} <b>${fmt(Math.abs(falta))}</b></span>` : `<span class="okn">✓ Cubierto</span>`}
+  </div>`;
+  const vis = colsVisibles().map(c => c.k);
 
   // controles
   const opciones = S.docs.filter(d => !d.rep && !d.dupDe && d.kind !== "imagen" && d.kind !== "listado" && !(d.kind === "cfdi" && /PASE/i.test(d.emisor)) && (!S.R.uso.has(d) || S.R.uso.get(d).f === f))
@@ -2550,17 +2596,15 @@ function detalleHtml(f) {
       </select></label>
     ${usaTrat ? `<label>Tratamiento del importe
       <select data-trat="${cg.id}">${Object.entries(TRAT).map(([k, t]) => `<option value="${k}" ${f.trat === k ? "selected" : ""}>${t}</option>`).join("")}</select></label>` : ""}
-    ${f.estado !== "fuera" ? `<label>Centro de costo<span>${ccSelect(f)}</span></label>` : ""}
-    ${f.estado !== "fuera" ? `<label>Descripción del gasto<span>${descInput(f)}</span></label>` : ""}
+    ${f.estado !== "fuera" && !vis.includes("cc") ? `<label>Centro de costo<span>${ccSelect(f)}</span></label>` : ""}
+    ${f.estado !== "fuera" && !vis.includes("descr") ? `<label>Descripción del gasto<span>${descInput(f)}</span></label>` : ""}
     <label class="chk"><input type="checkbox" data-excluir="${cg.id}" ${f.estado === "fuera" ? "checked" : ""}> Dejar fuera del reembolso</label>
   </div>
-  ${f.estado !== "fuera" && a.tipo !== "pase" ? `<div class="addcargo" data-dropcargo="${cg.id}">
-    <button class="btn small primary" data-agregar="${cg.id}">Agregar factura a este gasto</button>
-    <span class="sub">o suelta aquí el XML y el PDF. ${f.estado === "ok" ? "Como ya está comprobado, se agrega como soporte." : "Toma el lugar del comprobante actual."}</span>
-  </div>` : ""}
-  ${f.estado !== "fuera" ? `<div class="addcargo" data-dropsoporte="${cg.id}">
-    <button class="btn small" data-agregarsop="${cg.id}">Agregar soporte</button>
-    <span class="sub">SMI, solicitud, cotización, correo… o suéltalo aquí. Se suma a los archivos del gasto sin quitar ni cambiar su comprobante.</span>
+  ${f.estado !== "fuera" ? `<div class="adds">
+    ${a.tipo !== "pase" ? `<div class="addcargo" data-dropcargo="${cg.id}" title="${f.estado === "ok" ? "Como ya está comprobado, lo nuevo se agrega como soporte." : "Toma el lugar del comprobante actual."}">
+      <button class="btn small primary" data-agregar="${cg.id}">Agregar factura</button><span class="sub">o suelta aquí XML y PDF</span></div>` : ""}
+    <div class="addcargo" data-dropsoporte="${cg.id}" title="SMI, solicitud, cotización, correo… Se suma sin quitar ni cambiar el comprobante.">
+      <button class="btn small" data-agregarsop="${cg.id}">Agregar soporte</button><span class="sub">SMI, solicitud…</span></div>
   </div>` : ""}`;
 
   const T = tax || TAX0();
@@ -2587,10 +2631,21 @@ function detalleHtml(f) {
       <dt>Caseta</dt><dd>${esc(x.caseta)}, carril ${esc(x.carril)}</dd><dt>Fecha</dt><dd>${fFechaL(x.fecha)} ${esc(x.hora)}</dd>
       <dt>Consecutivo</dt><dd>${esc(x.consecar)}</dd><dt>Factura PASE</dt><dd>${esc(x.cfdi ? x.cfdi.folio + ", UUID " + x.cfdi.uuid : basename(x.pdf.path))}</dd></dl></div>`;
   }
-  return `<div class="panel" style="--st:${st.c}">
-    <div><h3>${esc(st.t)}${tipoDoc(f) ? `: ${esc(tipoDoc(f))}` : ""}</h3>${info}${provHtml(f)}${lista}${warns}${controles}</div>
-    <div><h3>Impuestos en pesos</h3>${impuestos}</div>
-    ${extra}
+  // Vista simple: resumen, documentos con su monto, avisos y lo que hay que capturar. Lo fiscal
+  // (datos del CFDI, impuestos, conceptos, notas informativas) queda en «Detalle fiscal».
+  const sinClave = f.prov && !f.prov.clave && f.estado !== "fuera";
+  const abiertoFiscal = S.fiscal?.has(cg.id);
+  const fiscal = f.estado === "fuera" && !doc ? "" : `<details class="fiscal" data-fiscal="${cg.id}" ${abiertoFiscal ? "open" : ""}>
+    <summary>Detalle fiscal${tipoDoc(f) ? ` · ${esc(tipoDoc(f))}` : ""}</summary>
+    <div class="fiscalgrid"><div>${info}${sinClave ? "" : provHtml(f)}${warnsInfo}</div><div>${impuestos}</div>${extra}</div>
+  </details>`;
+  return `<div class="panel simple" style="--st:${st.c}">
+    ${resumen}
+    ${lista || (f.estado !== "fuera" ? `<p class="dim" style="margin:8px 0 0">Sin documentos. Agrega la factura o elige uno de los archivos libres en «Comprobante».</p>` : "")}
+    ${warns}
+    ${sinClave ? provHtml(f) : ""}
+    ${controles}
+    ${fiscal}
   </div>`;
 }
 
@@ -2601,6 +2656,7 @@ function enlazarAcciones(v) {
 }
 function enlazarDetalle() {
   const v = $("#view");
+  v.querySelectorAll("details[data-fiscal]").forEach(d => d.ontoggle = () => { (S.fiscal ||= new Set())[d.open ? "add" : "delete"](d.dataset.fiscal); });
   enlazarAcciones(v);
   enlazarCC(v);
   enlazarDesc(v);

@@ -1178,9 +1178,11 @@ function agregar(lista, op = {}) {
 }
 // Lo agregado desde la ficha de un gasto queda asignado a ese gasto. Si el gasto ya
 // estaba comprobado, entra como soporte; si no, toma el lugar del comprobante.
+// Agregar factura: se SUMA a lo que el gasto ya tiene (antes, si el gasto no estaba en OK, lo nuevo
+// reemplazaba lo anterior). Lo que sobre se saca con «Desligar» o «Quitar».
 function asignarACargo(cid, nuevos) {
   const f = S.R?.filas.find(x => x.cg.id === cid);
-  const actuales = f && f.estado === "ok" ? [...f.a.docs, ...f.a.soporte].filter(d => !d.cruces).map(d => d.id) : [];
+  const actuales = f && f.a.tipo !== "pase" ? [...f.a.docs, ...f.a.soporte.filter(d => !f.a.soporteManual?.has(d))].filter(d => !d.cruces).map(d => d.id) : [];
   S.manual[cid] = [...new Set([...actuales, ...nuevos.map(d => d.id)])];
   delete S.excluir[cid];
   S.abiertos.add(cid);
@@ -1791,8 +1793,9 @@ function renderDesc() {
 /* ================= versión ================= */
 // Cambiar APP_VERSION en cada entrega (año.mes.día y un consecutivo del día) y anotar el cambio
 // en CAMBIOS. La app compara su versión con la del archivo publicado y avisa si ya hay otra.
-const APP_VERSION = "2026.12.18-3";
+const APP_VERSION = "2026.12.18-4";
 const CAMBIOS = [
+  ["2026.12.18-4", "Agregar factura en la ficha del gasto ya no borra lo que estaba ligado: se suma a los comprobantes que tiene."],
   ["2026.12.18-3", "Documentos: columnas con ancho ajustable, orden por encabezado, selector de columnas y Agrupar por de hasta 3 niveles (estado de uso, tipo, emisor, carpeta, cargo, extensión), con total por grupo."],
   ["2026.12.18-2", "Agrupar por en un solo control, como en Presupuestos: botón «Agrupar por / Agrupado por …» con panel de hasta 3 niveles (campo, A→Z / Z→A, quitar), «+ Añadir subgrupo», Contraer todo y Expandir todos. Se recuerda en este navegador."],
   ["2026.12.18-1", "Vista simple: columna Comprobado (también en grupos y totales), menos columnas de inicio y ficha con resumen, documentos con su monto y el detalle fiscal plegado."],
@@ -2655,7 +2658,7 @@ function detalleHtml(f) {
     <label class="chk"><input type="checkbox" data-excluir="${cg.id}" ${f.estado === "fuera" ? "checked" : ""}> Dejar fuera del reembolso</label>
   </div>
   ${f.estado !== "fuera" ? `<div class="adds">
-    ${a.tipo !== "pase" ? `<div class="addcargo" data-dropcargo="${cg.id}" title="${f.estado === "ok" ? "Como ya está comprobado, lo nuevo se agrega como soporte." : "Toma el lugar del comprobante actual."}">
+    ${a.tipo !== "pase" ? `<div class="addcargo" data-dropcargo="${cg.id}" title="Se suma a los comprobantes que ya tiene el gasto; lo que sobre se saca con Desligar.">
       <button class="btn small primary" data-agregar="${cg.id}">Agregar factura</button><span class="sub">o suelta aquí XML y PDF</span></div>` : ""}
     <div class="addcargo" data-dropsoporte="${cg.id}" title="SMI, solicitud, cotización, correo… Se suma sin quitar ni cambiar el comprobante.">
       <button class="btn small" data-agregarsop="${cg.id}">Agregar soporte</button><span class="sub">SMI, solicitud…</span></div>

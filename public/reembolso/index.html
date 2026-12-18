@@ -200,6 +200,12 @@ dialog::backdrop{background:rgba(10,20,18,.5)}
 .dlg-head b{font-weight:500;word-break:break-all;font-size:14px}
 .pages{padding:14px;display:grid;gap:12px;background:var(--sunk)}
 .pages canvas{width:100%;height:auto;background:#fff;border:1px solid var(--line)}
+.vcard{display:grid;gap:12px;background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:16px}
+.vhead{display:flex;justify-content:space-between;gap:16px;flex-wrap:wrap}
+.vbig{font:600 18px/1.3 var(--font-c)}
+.vpre{white-space:pre-wrap;word-break:break-all;font-size:12px;max-height:60vh;overflow:auto;background:var(--surface);border:1px solid var(--line);border-radius:8px;padding:10px;margin:6px 0 0}
+.vimg{max-width:100%;height:auto;background:#fff;border:1px solid var(--line);justify-self:center}
+.vtabla{max-height:70vh;overflow:auto;background:var(--surface)} .vtabla td{white-space:nowrap;font-size:12.5px}
 /* paquetes, árbol y agregar a cargo */
 .paqbar{display:flex;flex-wrap:wrap;gap:6px 14px;align-items:center;margin:0 0 12px;font-size:14px}
 .paqbar b{font:600 17px/1.3 var(--font-c)}
@@ -1803,8 +1809,9 @@ function renderDesc() {
 /* ================= versión ================= */
 // Cambiar APP_VERSION en cada entrega (año.mes.día y un consecutivo del día) y anotar el cambio
 // en CAMBIOS. La app compara su versión con la del archivo publicado y avisa si ya hay otra.
-const APP_VERSION = "2026.12.18-5";
+const APP_VERSION = "2026.12.18-6";
 const CAMBIOS = [
+  ["2026.12.18-6", "Botón «Ver» (vista previa) en todos los documentos: PDF, CFDI (resumen, conceptos y su PDF), imágenes, Excel, CSV y texto."],
   ["2026.12.18-5", "Documentos: botón «Asignar» para ligar un documento a un gasto (como comprobante o soporte). Un comprobante puede quedar ligado a varios gastos."],
   ["2026.12.18-4", "Agregar factura en la ficha del gasto ya no borra lo que estaba ligado: se suma a los comprobantes que tiene."],
   ["2026.12.18-3", "Documentos: columnas con ancho ajustable, orden por encabezado, selector de columnas y Agrupar por de hasta 3 niveles (estado de uso, tipo, emisor, carpeta, cargo, extensión), con total por grupo."],
@@ -2219,7 +2226,7 @@ function renderArbol() {
     return k(a).localeCompare(k(b));
   };
   const cuenta = n => n.files.length + [...n.dirs.values()].reduce((t, x) => t + cuenta(x), 0);
-  const archivo = d => `<div class="tfile"><span aria-hidden="true">📄</span><span class="nm">${esc(basename(ruta(d)))}</span><span class="tag">${esc(rolDoc(d))}</span>${d.kind === "pdf" ? `<button class="btn small" data-ver="${d.id}">Ver</button>` : ""}</div>`;
+  const archivo = d => `<div class="tfile"><span aria-hidden="true">📄</span><span class="nm">${esc(basename(ruta(d)))}</span><span class="tag">${esc(rolDoc(d))}</span><button class="btn small" data-ver="${d.id}">Ver</button></div>`;
   const dirHtml = (n, r) => {
     const cs = porCarpeta.get(r) || [], f0 = fechaDe(n.name), nf = cuenta(n);
     const pend = cs.filter(f => ["dif", "sinxml", "revisar", "falta"].includes(f.estado)).length;
@@ -2624,7 +2631,7 @@ function detalleHtml(f) {
     ...a.docs.flatMap(d => d.kind === "cfdi" ? [[d, "XML del CFDI"], ...d.pdfs.map(p => [p, "PDF del CFDI"])] : [[d, a.tipo === "pase" ? "Estado PASE" : "Comprobante"]]),
     ...a.soporte.map(d => [d, a.soporteManual?.has(d) ? "Soporte adicional" : d.recibo ? "Recibo de pago" : "Soporte"]),
   ];
-  const acciones = d => `<span class="acc">${d.kind === "pdf" ? `<button class="btn small" data-ver="${d.id}">Ver</button>` : ""}${a.soporteManual?.has(d) || (a.manual && a.tipo !== "pase" && (a.docs.includes(d) || a.docs.some(x => x.pdfs?.includes(d)))) ? `<button class="btn small" data-desligar="${d.id}" data-cargo="${cg.id}" title="Lo quita de este gasto sin borrarlo; queda libre para otro cargo">Desligar</button>` : ""}${a.tipo !== "pase" ? `<button class="btn small" data-sust="${d.id}">Sustituir</button><button class="btn small" data-quitar="${d.id}">Quitar</button>` : ""}</span>`;
+  const acciones = d => `<span class="acc"><button class="btn small" data-ver="${d.id}" title="Vista previa">Ver</button>${a.soporteManual?.has(d) || (a.manual && a.tipo !== "pase" && (a.docs.includes(d) || a.docs.some(x => x.pdfs?.includes(d)))) ? `<button class="btn small" data-desligar="${d.id}" data-cargo="${cg.id}" title="Lo quita de este gasto sin borrarlo; queda libre para otro cargo">Desligar</button>` : ""}${a.tipo !== "pase" ? `<button class="btn small" data-sust="${d.id}">Sustituir</button><button class="btn small" data-quitar="${d.id}">Quitar</button>` : ""}</span>`;
   // Monto de cada factura junto a su archivo (XML y su PDF), para ver cómo se compone el gasto.
   const cfdiDe = d => d.kind === "cfdi" ? d : a.docs.find(x => x.kind === "cfdi" && x.pdfs?.includes(d));
   const montoDe = d => {
@@ -2718,7 +2725,7 @@ function detalleHtml(f) {
 }
 
 function enlazarAcciones(v) {
-  v.querySelectorAll("[data-ver]").forEach(b => b.onclick = e => { e.stopPropagation(); verPdf(b.dataset.ver); });
+  v.querySelectorAll("[data-ver]").forEach(b => b.onclick = e => { e.stopPropagation(); verDoc(b.dataset.ver); });
   v.querySelectorAll("[data-sust]").forEach(b => b.onclick = e => { e.stopPropagation(); S.pend = { sust: b.dataset.sust }; $("#input-sust").click(); });
   v.querySelectorAll("[data-quitar]").forEach(b => b.onclick = e => { e.stopPropagation(); quitarDoc(b.dataset.quitar); });
 }
@@ -2850,7 +2857,7 @@ function pintarDocs() {
   const ids = [];
   const bloque = (fs, nivel, ruta) => {
     const g = GRUPOS_DOCS[niveles[nivel]];
-    if (!g) return fs.map(x => `<tr class="${S.asignandoDoc === x.d.id ? "asigsel" : ""}">${vis.map(c => CELDA_DOCS[c.k](x)).join("")}<td><span class="acc" style="display:flex;gap:4px">${asignable(x.d) ? `<button class="btn small ${x.us.length ? "" : "primary"}" data-asigdoc="${x.d.id}" title="Ligar este documento a un gasto; puede respaldar más de uno">Asignar</button>` : ""}${x.d.kind === "pdf" ? `<button class="btn small" data-ver="${x.d.id}">Ver</button>` : ""}${x.d.kind !== "listado" ? `<button class="btn small" data-sust="${x.d.id}">Sustituir</button><button class="btn small" data-quitar="${x.d.id}">Quitar</button>` : ""}</span></td></tr>${S.asignandoDoc === x.d.id ? pickerAsignar(x, nCols) : ""}`).join("");
+    if (!g) return fs.map(x => `<tr class="${S.asignandoDoc === x.d.id ? "asigsel" : ""}">${vis.map(c => CELDA_DOCS[c.k](x)).join("")}<td><span class="acc" style="display:flex;gap:4px">${asignable(x.d) ? `<button class="btn small ${x.us.length ? "" : "primary"}" data-asigdoc="${x.d.id}" title="Ligar este documento a un gasto; puede respaldar más de uno">Asignar</button>` : ""}<button class="btn small" data-ver="${x.d.id}" title="Vista previa">Ver</button>${x.d.kind !== "listado" ? `<button class="btn small" data-sust="${x.d.id}">Sustituir</button><button class="btn small" data-quitar="${x.d.id}">Quitar</button>` : ""}</span></td></tr>${S.asignandoDoc === x.d.id ? pickerAsignar(x, nCols) : ""}`).join("");
     const mapa = new Map();
     fs.forEach(x => { const k = g.key(x); if (!mapa.has(k)) mapa.set(k, []); mapa.get(k).push(x); });
     const gdir = S.gruposDocs[nivel]?.dir === "desc" ? -1 : 1;
@@ -2899,22 +2906,58 @@ function enlazarDocs(ids) {
   });
 }
 
-async function verPdf(id) {
-  const d = S.docs.find(x => x.id === id), buf = S.buffers[id];
-  if (!d || !buf) return;
+// Vista previa de cualquier documento: PDF (páginas), CFDI (resumen, conceptos y su PDF), imagen,
+// Excel (primera hoja), CSV/texto; lo demás, solo descarga.
+async function verDoc(id) {
+  const d = S.docs.find(x => x.id === id);
+  if (!d) return;
+  let buf = S.buffers[id];
   const dlg = $("#viewer"), cont = $("#v-pages");
-  $("#v-title").textContent = d.path; cont.innerHTML = "";
-  dlg.showModal();
+  $("#v-title").textContent = d.path; cont.innerHTML = `<p class="dim">Cargando…</p>`;
+  if (!dlg.open) dlg.showModal();
+  if (!buf && enPaquete()) { try { buf = await leerArchivo(S.paquete, d.path); S.buffers[id] = buf; } catch {} }
+  if (!buf) { cont.innerHTML = `<p class="error">No tengo el contenido de este archivo.</p>`; return; }
+  const ext = (d.path.match(/\.([^./]+)$/)?.[1] || "").toLowerCase();
+  const u8 = new Uint8Array(buf.slice ? buf.slice(0) : buf);
+  const bajar = `<p><a class="btn small" download="${esc(basename(d.path))}" href="${URL.createObjectURL(new Blob([u8]))}">Descargar el archivo</a></p>`;
   try {
-    const pdf = await pdfjsLib.getDocument({ data: new Uint8Array(buf.slice(0)), verbosity: 0 }).promise;
-    for (let p = 1; p <= Math.min(pdf.numPages, 6); p++) {
-      const page = await pdf.getPage(p), vp = page.getViewport({ scale: 1.6 });
-      const cv = document.createElement("canvas"); cv.width = vp.width; cv.height = vp.height; cont.appendChild(cv);
-      await page.render({ canvasContext: cv.getContext("2d"), viewport: vp }).promise;
-    }
-    if (pdf.numPages > 6) cont.insertAdjacentHTML("beforeend", `<p class="dim">Se muestran 6 de ${pdf.numPages} páginas.</p>`);
-  } catch { cont.innerHTML = `<p class="error">No pude mostrar este PDF.</p>`; }
+    if (ext === "pdf") {
+      cont.innerHTML = "";
+      const pdf = await pdfjsLib.getDocument({ data: u8, verbosity: 0 }).promise;
+      for (let p = 1; p <= Math.min(pdf.numPages, 6); p++) {
+        const page = await pdf.getPage(p), vp = page.getViewport({ scale: 1.6 });
+        const cv = document.createElement("canvas"); cv.width = vp.width; cv.height = vp.height; cont.appendChild(cv);
+        await page.render({ canvasContext: cv.getContext("2d"), viewport: vp }).promise;
+      }
+      if (pdf.numPages > 6) cont.insertAdjacentHTML("beforeend", `<p class="dim">Se muestran 6 de ${pdf.numPages} páginas.</p>`);
+    } else if (d.kind === "cfdi") {
+      const c = d, ks = c.conceptos || [];
+      cont.innerHTML = `<div class="vcard">
+        <div class="vhead"><div><div class="dim">CFDI ${esc(c.tipo || "")} · ${esc(c.serie || "")}${esc(c.folio || "")}</div><div class="vbig">${esc(c.emisor)}</div><div class="dim">${esc(c.rfc)}</div></div>
+          <div style="text-align:right"><div class="dim">${fFechaL(c.fecha)}</div><div class="vbig">${fmt(c.total)} ${esc(c.moneda)}</div>${c.moneda !== "MXN" ? `<div class="dim">TC ${c.tc}</div>` : ""}</div></div>
+        <dl class="kv"><dt>Receptor</dt><dd>${esc(c.receptor)} <span class="dim">${esc(c.receptorRfc)}</span>${c.uso ? ` <span class="dim">uso ${esc(c.uso)}</span>` : ""}</dd>
+          <dt>UUID</dt><dd class="uuid">${esc(c.uuid)}</dd><dt>Pago</dt><dd>${esc(c.metodo || "")}${c.forma ? `, forma ${esc(c.forma)}` : ""}</dd></dl>
+        ${ks.length ? `<div class="scroll"><table><thead><tr><th>Concepto</th><th class="n">Cant.</th><th class="n">Base</th><th>Tasa</th><th class="n">IVA</th></tr></thead><tbody>${ks.map(k => `<tr><td>${esc(k.desc)}</td><td class="n">${k.cantidad}</td><td class="n">${fmt(k.base)}</td><td>${esc(k.tasa || "")}</td><td class="n">${fmtZ(k.iva)}</td></tr>`).join("")}</tbody></table></div>` : ""}
+        <div style="display:flex;gap:8px;flex-wrap:wrap">${(c.pdfs || []).map(p => `<button class="btn small primary" data-verpdf="${p.id}">Ver PDF: ${esc(basename(p.path))}</button>`).join("")}</div>
+        <details><summary class="dim">XML</summary><pre class="vpre">${esc(new TextDecoder().decode(u8).slice(0, 60000))}</pre></details></div>`;
+      cont.querySelectorAll("[data-verpdf]").forEach(b => b.onclick = () => verDoc(b.dataset.verpdf));
+    } else if (/^(png|jpe?g|gif|webp|bmp)$/.test(ext)) {
+      cont.innerHTML = `<img class="vimg" alt="${esc(basename(d.path))}" src="${URL.createObjectURL(new Blob([u8], { type: "image/" + (ext === "jpg" ? "jpeg" : ext) }))}">`;
+    } else if (/^(xlsx|xlsm|xls)$/.test(ext) && window.XLSX) {
+      const wb = XLSX.read(u8, { type: "array" }), sh = wb.Sheets[wb.SheetNames[0]];
+      const rows = XLSX.utils.sheet_to_json(sh, { header: 1, raw: false, defval: "" }).slice(0, 200);
+      cont.innerHTML = `<p class="dim">Hoja «${esc(wb.SheetNames[0])}»${wb.SheetNames.length > 1 ? ` (de ${wb.SheetNames.length})` : ""}, primeros ${rows.length} renglones.</p><div class="scroll vtabla"><table><tbody>${rows.map(r => `<tr>${r.map(v => `<td>${esc(v)}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`;
+    } else if (/^(csv|txt|json|xml|tsv|log|md)$/.test(ext)) {
+      const txt = new TextDecoder().decode(u8);
+      if (ext === "csv" || ext === "tsv") {
+        const sep = ext === "tsv" ? "\t" : (txt.split("\n")[0].split(";").length > txt.split("\n")[0].split(",").length ? ";" : ",");
+        const rows = txt.split(/\r?\n/).filter(Boolean).slice(0, 200).map(l => l.split(sep));
+        cont.innerHTML = `<div class="scroll vtabla"><table><tbody>${rows.map(r => `<tr>${r.map(v => `<td>${esc(v.replace(/^"|"$/g, ""))}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`;
+      } else cont.innerHTML = `<pre class="vpre">${esc(txt.slice(0, 60000))}</pre>`;
+    } else cont.innerHTML = `<p>No hay vista previa para archivos .${esc(ext || "?")}.</p>${bajar}`;
+  } catch { cont.innerHTML = `<p class="error">No pude mostrar este archivo.</p>${bajar}`; }
 }
+const verPdf = verDoc;
 
 /* ================= eventos ================= */
 const drop = $("#drop"), input = $("#input");

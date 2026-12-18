@@ -275,6 +275,14 @@ table.fijo .tagauto{display:none}
 .colpanel label{flex:1;display:flex;gap:7px;align-items:center;color:var(--ink);cursor:pointer;font-size:13px}
 .colpanel .mv{border:1px solid var(--line);background:var(--surface);border-radius:5px;width:24px;height:22px;padding:0;font-size:10px;line-height:1}
 .colpanel .mv:disabled{opacity:.35;cursor:default}
+.grppanel{min-width:340px;padding:12px 14px}
+.grphead{display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;font-size:12px}
+.grphead span{display:flex;gap:10px}
+.grpnivel{display:flex;gap:6px;align-items:center;margin-bottom:8px}
+.grpnivel select:first-child{flex:1}
+.grpnivel .mv{width:30px;height:30px;font-size:13px}
+.lnk{background:none;border:0;padding:0;color:var(--accent);font-size:11.5px;cursor:pointer}
+.lnk.fuerte{font-size:12px;font-weight:600;padding:4px 0}
 .colpanel .pie{display:flex;justify-content:space-between;gap:8px;border-top:1px solid var(--line);margin-top:6px;padding-top:6px;font-size:12px}
 /* reporte */
 #dlg-rep{width:min(760px,96vw)}
@@ -621,10 +629,17 @@ const esPase = c => /^PASE\b/i.test(c.descripcion);
 const esExcluidoAmex = c => /no reconocido|aclaraci/i.test(c.status + " " + c.nota);
 
 /* ================= estado de la app ================= */
+// Agrupamiento como en las otras apps (Presupuestos): hasta 3 niveles [{k, dir}], guardado en
+// este navegador como preferencia de trabajo.
+const GRUPOS_KEY = "amex.tabla.grupos";
+function leerGrupos() {
+  try { const g = JSON.parse(localStorage.getItem(GRUPOS_KEY) || "[]"); return Array.isArray(g) ? g.filter(x => x && x.k).slice(0, 3) : []; } catch { return []; }
+}
+function guardarGrupos() { try { localStorage.setItem(GRUPOS_KEY, JSON.stringify(S.grupos)); } catch {} }
 const S = {
   archivos: [], cargos: [], periodo: null, docs: [], buffers: {},
   manual: {}, soporte: {}, tratamiento: {}, excluir: {}, abiertos: new Set(), filtro: null, tab: "cargos", R: null,
-  orden: { k: "fecha", dir: 1 }, grupos: [null, null], colapsados: new Set(), q: "", qDocs: "",
+  orden: { k: "fecha", dir: 1 }, grupos: leerGrupos(), colapsados: new Set(), q: "", qDocs: "",
   paquete: null, rutaPaquete: "", lista: [], carpetas: new Set(), arbolCerradas: new Set(), pend: null,
 };
 const ESTADOS = {
@@ -1775,8 +1790,9 @@ function renderDesc() {
 /* ================= versión ================= */
 // Cambiar APP_VERSION en cada entrega (año.mes.día y un consecutivo del día) y anotar el cambio
 // en CAMBIOS. La app compara su versión con la del archivo publicado y avisa si ya hay otra.
-const APP_VERSION = "2026.12.18-1";
+const APP_VERSION = "2026.12.18-2";
 const CAMBIOS = [
+  ["2026.12.18-2", "Agrupar por en un solo control, como en Presupuestos: botón «Agrupar por / Agrupado por …» con panel de hasta 3 niveles (campo, A→Z / Z→A, quitar), «+ Añadir subgrupo», Contraer todo y Expandir todos. Se recuerda en este navegador."],
   ["2026.12.18-1", "Vista simple: columna Comprobado (también en grupos y totales), menos columnas de inicio y ficha con resumen, documentos con su monto y el detalle fiscal plegado."],
   ["2026.12.18-0", "Aviso cuando un gasto tiene CFDI de emisores distintos (con el emisor en cada factura) y «Desligar» para sacar una factura asignada a mano sin borrarla."],
   ["2026.12.14-0", "En la ficha del gasto, cada factura muestra su monto y folio junto a su archivo."],
@@ -2391,7 +2407,7 @@ function pintarCargos() {
   let F = [...S.R.filas].sort((a, b) => dir * cmpVal(col.v(a), col.v(b)) || a.cg.compra - b.cg.compra || a.cg.orden - b.cg.orden);
   if (S.filtro) F = F.filter(f => f.estado === S.filtro);
   if (S.q.trim()) F = F.filter(f => coincideTexto(textoFila(f), S.q.trim()));
-  const niveles = S.grupos.filter(Boolean);
+  const niveles = S.grupos.map(x => x.k).filter(k => GRUPOS[k]);
   const ids = [];
   const bloque = (fs, nivel, ruta) => {
     const g = GRUPOS[niveles[nivel]];
@@ -2402,8 +2418,8 @@ function pintarCargos() {
     const ks = [...mapa.keys()];
     const sum = Object.fromEntries(ks.map(k => [k, sumas(mapa.get(k))]));
     const campo = TOTALES[col.k];
-    const dirFecha = col.k === "fecha" && ["mes", "dia"].includes(niveles[nivel]) ? dir : 1;
-    ks.sort((a, b) => campo ? dir * (sum[a][campo] - sum[b][campo]) : g.orden ? dirFecha * cmpVal(g.orden(a), g.orden(b)) : cmpVal(lab(a), lab(b)));
+    const gdir = S.grupos[nivel]?.dir === "desc" ? -1 : 1;
+    ks.sort((a, b) => campo ? dir * (sum[a][campo] - sum[b][campo]) : gdir * (g.orden ? cmpVal(g.orden(a), g.orden(b)) : cmpVal(lab(a), lab(b))));
     return ks.map(k => {
       const id = ruta + "|" + k, cerrado = S.colapsados.has(id), s = sum[k];
       ids.push(id);
@@ -2414,7 +2430,18 @@ function pintarCargos() {
   };
   const cuerpo = F.length ? bloque(F, 0, "") : "";
   const todoContraido = ids.length > 0 && ids.every(id => S.colapsados.has(id));
-  const opts = sel => `<option value="">Sin agrupar</option>` + Object.entries(GRUPOS).map(([k, g]) => `<option value="${k}" ${sel === k ? "selected" : ""}>${g.t}</option>`).join("");
+  const usados = S.grupos.map(x => x.k);
+  const libresGrp = Object.keys(GRUPOS).filter(k => !usados.includes(k));
+  const panelGrp = S.grpPanel ? `<div class="colpanel grppanel" data-grppanel>
+    <div class="grphead"><b>Agrupar por</b>${niveles.length ? `<span><button class="lnk" data-alternar="1">Contraer todo</button><button class="lnk" data-alternar="0">Expandir todos</button></span>` : ""}</div>
+    ${S.grupos.length ? "" : `<div class="dim" style="font-size:12px;margin:2px 0 8px">Sin agrupar todavía.</div>`}
+    ${S.grupos.map((x, i) => `<div class="grpnivel">
+      <select data-grpk="${i}">${Object.entries(GRUPOS).filter(([k]) => k === x.k || !usados.includes(k)).map(([k, g]) => `<option value="${k}" ${k === x.k ? "selected" : ""}>${g.t}</option>`).join("")}</select>
+      <select data-grpd="${i}" style="width:90px"><option value="asc" ${x.dir !== "desc" ? "selected" : ""}>A → Z</option><option value="desc" ${x.dir === "desc" ? "selected" : ""}>Z → A</option></select>
+      <button class="mv" data-grpdel="${i}" title="Quitar nivel" aria-label="Quitar nivel">🗑</button></div>`).join("")}
+    ${S.grupos.length < 3 && libresGrp.length ? `<button class="lnk fuerte" data-grpadd>${S.grupos.length ? "+ Añadir subgrupo" : "+ Agrupar"}</button>` : ""}
+  </div>` : "";
+  const nombreGrp = niveles.length ? `Agrupado por ${GRUPOS[niveles[0]].t}${niveles.length > 1 ? ` +${niveles.length - 1}` : ""}` : "Agrupar por";
   const nOcultas = cp.ocultas.size;
   const panelCols = S.colPanel ? `<div class="colpanel" data-colpanel><ul>${cp.orden.map((k, i) => {
       const c = COLUMNAS.find(x => x.k === k), on = !cp.ocultas.has(k), ultima = on && vis.length === 1;
@@ -2423,10 +2450,8 @@ function pintarCargos() {
     }).join("")}</ul><div class="pie"><button class="btn small" data-colreset>Restablecer</button><button class="btn small" data-colcerrar>Cerrar</button></div></div>` : "";
   const barra = barraTabla({
     q: S.q, ph: "Buscar en cualquier columna…", visibles: F.length, total: S.R.filas.length, hayFiltro: !!(S.q.trim() || S.filtro),
-    extra: `<span class="colwrap"><button class="btn small" data-colbtn aria-expanded="${!!S.colPanel}">${nOcultas ? `Columnas ${vis.length} de ${COLUMNAS.length}` : "Columnas"}</button>${panelCols}</span>
-    <label>Agrupar por <select data-g="0">${opts(S.grupos[0])}</select></label>
-    <label>y luego por <select data-g="1" ${S.grupos[0] ? "" : "disabled"}>${opts(S.grupos[1])}</select></label>
-    ${niveles.length ? `<button class="btn small" data-alternar="${todoContraido ? 0 : 1}">${todoContraido ? "Expandir todo" : "Contraer todo"}</button>` : ""}
+    extra: `<span class="colwrap"><button class="btn small ${niveles.length ? "primary" : ""}" data-grpbtn aria-expanded="${!!S.grpPanel}">${esc(nombreGrp)}</button>${panelGrp}</span>
+    <span class="colwrap"><button class="btn small" data-colbtn aria-expanded="${!!S.colPanel}">${nOcultas ? `Columnas ${vis.length} de ${COLUMNAS.length}` : "Columnas"}</button>${panelCols}</span>
     ${(() => { const sinCC = F.filter(f => f.estado !== "fuera" && !f.cc?.c); return sinCC.length && CAT.centros.length ? `<label>Centro de costo para los ${sinCC.length} ${S.q.trim() || S.filtro ? "visibles " : ""}sin centro <select class="ccsel" data-ccmasivo="${sinCC.map(f => f.cg.id).join(",")}"><option value="">Elegir…</option>${CAT.centros.map(x => `<option value="${esc(x.c)}">${esc(x.c)} · ${esc(x.n)}</option>`).join("")}</select></label>` : ""; })()}
     ${(() => { const sinD = F.filter(f => f.estado !== "fuera" && !f.desc?.t); return sinD.length ? `<label>Descripción para los ${sinD.length} ${S.q.trim() || S.filtro ? "visibles " : ""}sin descripción <input class="descin" list="dl-desc" data-descmasivo="${sinD.map(f => f.cg.id).join(",")}" placeholder="Escribe y da Enter"></label>` : ""; })()}`,
   });
@@ -2447,7 +2472,7 @@ function pintarCargos() {
 function enlazarColumnas(v) {
   const cp = prefsCols();
   const btn = v.querySelector("[data-colbtn]");
-  if (btn) btn.onclick = e => { e.stopPropagation(); S.colPanel = !S.colPanel; renderCargos(); };
+  if (btn) btn.onclick = e => { e.stopPropagation(); S.colPanel = !S.colPanel; S.grpPanel = false; renderCargos(); };
   v.querySelector("[data-colcerrar]")?.addEventListener("click", () => { S.colPanel = false; renderCargos(); });
   v.querySelector("[data-colreset]")?.addEventListener("click", () => { S.cols = null; try { localStorage.removeItem(COLS_KEY); } catch {} renderCargos(); });
   v.querySelectorAll("[data-colver]").forEach(i => i.onchange = () => {
@@ -2489,7 +2514,13 @@ function enlazarColumnas(v) {
     };
   });
 }
-document.addEventListener("click", e => { if (S.colPanel && e.target.isConnected && !e.target.closest("[data-colpanel],[data-colbtn]")) { S.colPanel = false; if (S.tab === "cargos" && S.R) renderCargos(); } });
+document.addEventListener("click", e => {
+  if (!e.target.isConnected) return;
+  let rep = false;
+  if (S.colPanel && !e.target.closest("[data-colpanel],[data-colbtn]")) { S.colPanel = false; rep = true; }
+  if (S.grpPanel && !e.target.closest("[data-grppanel],[data-grpbtn]")) { S.grpPanel = false; rep = true; }
+  if (rep && S.tab === "cargos" && S.R) renderCargos();
+});
 
 function enlazarTabla(ids) {
   const v = $("#view");
@@ -2507,13 +2538,13 @@ function enlazarTabla(ids) {
     S.orden = S.orden.k === k ? { k, dir: -S.orden.dir } : { k, dir: c.n ? -1 : 1 };
     renderCargos();
   });
-  v.querySelectorAll("select[data-g]").forEach(s => s.onchange = () => {
-    S.grupos[+s.dataset.g] = s.value || null;
-    if (!S.grupos[0] || S.grupos[0] === S.grupos[1]) S.grupos[1] = null;
-    S.colapsados.clear();
-    renderCargos();
-  });
-  v.querySelectorAll("[data-alternar]").forEach(b => b.onclick = () => { S.colapsados = b.dataset.alternar === "1" ? new Set(ids) : new Set(); renderCargos(); });
+  const cambioGrp = () => { guardarGrupos(); S.colapsados.clear(); renderCargos(); };
+  v.querySelector("[data-grpbtn]")?.addEventListener("click", e => { e.stopPropagation(); S.grpPanel = !S.grpPanel; S.colPanel = false; renderCargos(); });
+  v.querySelectorAll("[data-grpk]").forEach(s => s.onchange = () => { S.grupos[+s.dataset.grpk].k = s.value; cambioGrp(); });
+  v.querySelectorAll("[data-grpd]").forEach(s => s.onchange = () => { S.grupos[+s.dataset.grpd].dir = s.value; cambioGrp(); });
+  v.querySelectorAll("[data-grpdel]").forEach(b => b.onclick = e => { e.stopPropagation(); S.grupos.splice(+b.dataset.grpdel, 1); cambioGrp(); });
+  v.querySelector("[data-grpadd]")?.addEventListener("click", e => { e.stopPropagation(); const k = Object.keys(GRUPOS).find(k => !S.grupos.some(x => x.k === k)); if (k) { S.grupos.push({ k, dir: "asc" }); cambioGrp(); } });
+  v.querySelectorAll("[data-alternar]").forEach(b => b.onclick = e => { e.stopPropagation(); S.colapsados = b.dataset.alternar === "1" ? new Set(ids) : new Set(); renderCargos(); });
   enlazarColumnas(v);
   enlazarBusqueda("q", renderCargos, () => { S.filtro = null; });
   enlazarDetalle();

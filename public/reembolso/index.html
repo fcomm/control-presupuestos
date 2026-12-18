@@ -632,14 +632,15 @@ const esExcluidoAmex = c => /no reconocido|aclaraci/i.test(c.status + " " + c.no
 // Agrupamiento como en las otras apps (Presupuestos): hasta 3 niveles [{k, dir}], guardado en
 // este navegador como preferencia de trabajo.
 const GRUPOS_KEY = "amex.tabla.grupos";
-function leerGrupos() {
-  try { const g = JSON.parse(localStorage.getItem(GRUPOS_KEY) || "[]"); return Array.isArray(g) ? g.filter(x => x && x.k).slice(0, 3) : []; } catch { return []; }
+function leerGrupos(key = GRUPOS_KEY) {
+  try { const g = JSON.parse(localStorage.getItem(key) || "[]"); return Array.isArray(g) ? g.filter(x => x && x.k).slice(0, 3) : []; } catch { return []; }
 }
 function guardarGrupos() { try { localStorage.setItem(GRUPOS_KEY, JSON.stringify(S.grupos)); } catch {} }
 const S = {
   archivos: [], cargos: [], periodo: null, docs: [], buffers: {},
   manual: {}, soporte: {}, tratamiento: {}, excluir: {}, abiertos: new Set(), filtro: null, tab: "cargos", R: null,
   orden: { k: "fecha", dir: 1 }, grupos: leerGrupos(), colapsados: new Set(), q: "", qDocs: "",
+  gruposDocs: leerGrupos("amex.tabla.grupos.docs"), colapsadosDocs: new Set(), ordenDocs: { k: "archivo", dir: 1 },
   paquete: null, rutaPaquete: "", lista: [], carpetas: new Set(), arbolCerradas: new Set(), pend: null,
 };
 const ESTADOS = {
@@ -1790,8 +1791,9 @@ function renderDesc() {
 /* ================= versión ================= */
 // Cambiar APP_VERSION en cada entrega (año.mes.día y un consecutivo del día) y anotar el cambio
 // en CAMBIOS. La app compara su versión con la del archivo publicado y avisa si ya hay otra.
-const APP_VERSION = "2026.12.18-2";
+const APP_VERSION = "2026.12.18-3";
 const CAMBIOS = [
+  ["2026.12.18-3", "Documentos: columnas con ancho ajustable, orden por encabezado, selector de columnas y Agrupar por de hasta 3 niveles (estado de uso, tipo, emisor, carpeta, cargo, extensión), con total por grupo."],
   ["2026.12.18-2", "Agrupar por en un solo control, como en Presupuestos: botón «Agrupar por / Agrupado por …» con panel de hasta 3 niveles (campo, A→Z / Z→A, quitar), «+ Añadir subgrupo», Contraer todo y Expandir todos. Se recuerda en este navegador."],
   ["2026.12.18-1", "Vista simple: columna Comprobado (también en grupos y totales), menos columnas de inicio y ficha con resumen, documentos con su monto y el detalle fiscal plegado."],
   ["2026.12.18-0", "Aviso cuando un gasto tiene CFDI de emisores distintos (con el emisor en cada factura) y «Desligar» para sacar una factura asignada a mano sin borrarla."],
@@ -2353,22 +2355,68 @@ function enlazarBusqueda(campo, repintar, limpiarMas) {
 const COLS_KEY = "amex.tabla.cargos.v2";
 const OCULTAS_INICIO = ["nota", "base", "iva", "sin", "dif"]; // vista simple; se pueden mostrar en «Columnas»
 const TOTALES = { importe: "importe", compr: "compr", base: "base", iva: "iva", sin: "sin", dif: "dif" };
-function prefsCols() {
-  if (!S.cols) {
+// Las tablas con columnas configurables (Cargos y Documentos) comparten la mecánica: columnas
+// visibles y su orden, ancho por arrastre, orden por encabezado y Agrupar por de hasta 3 niveles.
+const TABLAS = {
+  cargos: { key: COLS_KEY, columnas: () => COLUMNAS, inicio: OCULTAS_INICIO, s: "cols", render: () => renderCargos(), extra: 0,
+    grupos: "grupos", grpKey: "amex.tabla.grupos", defs: () => GRUPOS, colapsados: "colapsados" },
+  docs: { key: "amex.tabla.docs", columnas: () => COLUMNAS_DOCS, inicio: ["carpeta"], s: "colsDocs", render: () => renderDocs(), extra: 190,
+    grupos: "gruposDocs", grpKey: "amex.tabla.grupos.docs", defs: () => GRUPOS_DOCS, colapsados: "colapsadosDocs" },
+};
+function prefsCols(t = "cargos") {
+  const T = TABLAS[t];
+  if (!S[T.s]) {
     let g = {};
-    try { g = JSON.parse(localStorage.getItem(COLS_KEY) || "{}"); } catch {}
-    const todas = COLUMNAS.map(c => c.k);
+    try { g = JSON.parse(localStorage.getItem(T.key) || "{}"); } catch {}
+    const todas = T.columnas().map(c => c.k);
     const orden = (g.orden || []).filter(k => todas.includes(k));
     todas.forEach((k, i) => { if (!orden.includes(k)) orden.splice(Math.min(i, orden.length), 0, k); });
-    S.cols = { orden, ocultas: new Set((g.ocultas || OCULTAS_INICIO).filter(k => todas.includes(k))), anchos: g.anchos || {} };
+    S[T.s] = { orden, ocultas: new Set((g.ocultas || T.inicio).filter(k => todas.includes(k))), anchos: g.anchos || {} };
   }
-  return S.cols;
+  return S[T.s];
 }
-function guardarCols() {
-  const c = S.cols;
-  try { localStorage.setItem(COLS_KEY, JSON.stringify({ orden: c.orden, ocultas: [...c.ocultas], anchos: c.anchos })); } catch {}
+function guardarCols(t = "cargos") {
+  const c = S[TABLAS[t].s];
+  try { localStorage.setItem(TABLAS[t].key, JSON.stringify({ orden: c.orden, ocultas: [...c.ocultas], anchos: c.anchos })); } catch {}
 }
-const colsVisibles = () => { const c = prefsCols(); return c.orden.filter(k => !c.ocultas.has(k)).map(k => COLUMNAS.find(x => x.k === k)); };
+const colsVisibles = (t = "cargos") => { const c = prefsCols(t), cols = TABLAS[t].columnas(); return c.orden.filter(k => !c.ocultas.has(k)).map(k => cols.find(x => x.k === k)); };
+// Panel «Columnas»: mostrar u ocultar y cambiar el orden.
+function panelColsHtml(t) {
+  if (!S.colPanel) return "";
+  const cp = prefsCols(t), vis = colsVisibles(t), cols = TABLAS[t].columnas();
+  return `<div class="colpanel" data-colpanel><ul>${cp.orden.map((k, i) => {
+      const c = cols.find(x => x.k === k), on = !cp.ocultas.has(k), ultima = on && vis.length === 1;
+      return `<li><label><input type="checkbox" data-colver="${k}" ${on ? "checked" : ""} ${ultima ? "disabled title=\"Tiene que quedar al menos una columna\"" : ""}> ${esc(c.t)}</label>
+        <button class="mv" data-colmov="${k}" data-d="-1" ${i === 0 ? "disabled" : ""} aria-label="Subir ${esc(c.t)}">▲</button><button class="mv" data-colmov="${k}" data-d="1" ${i === cp.orden.length - 1 ? "disabled" : ""} aria-label="Bajar ${esc(c.t)}">▼</button></li>`;
+    }).join("")}</ul><div class="pie"><button class="btn small" data-colreset>Restablecer</button><button class="btn small" data-colcerrar>Cerrar</button></div></div>`;
+}
+function botonesTabla(t) {
+  const T = TABLAS[t], defs = T.defs(), grupos = S[T.grupos], niveles = grupos.map(x => x.k).filter(k => defs[k]);
+  const usados = grupos.map(x => x.k), libres = Object.keys(defs).filter(k => !usados.includes(k));
+  const panelGrp = S.grpPanel ? `<div class="colpanel grppanel" data-grppanel>
+    <div class="grphead"><b>Agrupar por</b>${niveles.length ? `<span><button class="lnk" data-alternar="1">Contraer todo</button><button class="lnk" data-alternar="0">Expandir todos</button></span>` : ""}</div>
+    ${grupos.length ? "" : `<div class="dim" style="font-size:12px;margin:2px 0 8px">Sin agrupar todavía.</div>`}
+    ${grupos.map((x, i) => `<div class="grpnivel">
+      <select data-grpk="${i}">${Object.entries(defs).filter(([k]) => k === x.k || !usados.includes(k)).map(([k, g]) => `<option value="${k}" ${k === x.k ? "selected" : ""}>${g.t}</option>`).join("")}</select>
+      <select data-grpd="${i}" style="width:90px"><option value="asc" ${x.dir !== "desc" ? "selected" : ""}>A → Z</option><option value="desc" ${x.dir === "desc" ? "selected" : ""}>Z → A</option></select>
+      <button class="mv" data-grpdel="${i}" title="Quitar nivel" aria-label="Quitar nivel">🗑</button></div>`).join("")}
+    ${grupos.length < 3 && libres.length ? `<button class="lnk fuerte" data-grpadd>${grupos.length ? "+ Añadir subgrupo" : "+ Agrupar"}</button>` : ""}
+  </div>` : "";
+  const nombre = niveles.length ? `Agrupado por ${defs[niveles[0]].t}${niveles.length > 1 ? ` +${niveles.length - 1}` : ""}` : "Agrupar por";
+  const vis = colsVisibles(t), nOcultas = prefsCols(t).ocultas.size;
+  return `<span class="colwrap"><button class="btn small ${niveles.length ? "primary" : ""}" data-grpbtn aria-expanded="${!!S.grpPanel}">${esc(nombre)}</button>${panelGrp}</span>
+    <span class="colwrap"><button class="btn small" data-colbtn aria-expanded="${!!S.colPanel}">${nOcultas ? `Columnas ${vis.length} de ${T.columnas().length}` : "Columnas"}</button>${panelColsHtml(t)}</span>`;
+}
+function enlazarGrupos(v, t, ids) {
+  const T = TABLAS[t], defs = T.defs(), G = () => S[T.grupos];
+  const cambio = () => { try { localStorage.setItem(T.grpKey, JSON.stringify(G())); } catch {} S[T.colapsados].clear(); T.render(); };
+  v.querySelector("[data-grpbtn]")?.addEventListener("click", e => { e.stopPropagation(); S.grpPanel = !S.grpPanel; S.colPanel = false; T.render(); });
+  v.querySelectorAll("[data-grpk]").forEach(s => s.onchange = () => { G()[+s.dataset.grpk].k = s.value; cambio(); });
+  v.querySelectorAll("[data-grpd]").forEach(s => s.onchange = () => { G()[+s.dataset.grpd].dir = s.value; cambio(); });
+  v.querySelectorAll("[data-grpdel]").forEach(b => b.onclick = e => { e.stopPropagation(); G().splice(+b.dataset.grpdel, 1); cambio(); });
+  v.querySelector("[data-grpadd]")?.addEventListener("click", e => { e.stopPropagation(); const k = Object.keys(defs).find(k => !G().some(x => x.k === k)); if (k) { G().push({ k, dir: "asc" }); cambio(); } });
+  v.querySelectorAll("[data-alternar]").forEach(b => b.onclick = e => { e.stopPropagation(); S[T.colapsados] = b.dataset.alternar === "1" ? new Set(ids) : new Set(); T.render(); });
+}
 // Contenido de cada celda de un cargo, por columna.
 const CELDA = {
   fecha: f => `<td>${fFecha(f.cg.compra)}</td>`,
@@ -2430,28 +2478,9 @@ function pintarCargos() {
   };
   const cuerpo = F.length ? bloque(F, 0, "") : "";
   const todoContraido = ids.length > 0 && ids.every(id => S.colapsados.has(id));
-  const usados = S.grupos.map(x => x.k);
-  const libresGrp = Object.keys(GRUPOS).filter(k => !usados.includes(k));
-  const panelGrp = S.grpPanel ? `<div class="colpanel grppanel" data-grppanel>
-    <div class="grphead"><b>Agrupar por</b>${niveles.length ? `<span><button class="lnk" data-alternar="1">Contraer todo</button><button class="lnk" data-alternar="0">Expandir todos</button></span>` : ""}</div>
-    ${S.grupos.length ? "" : `<div class="dim" style="font-size:12px;margin:2px 0 8px">Sin agrupar todavía.</div>`}
-    ${S.grupos.map((x, i) => `<div class="grpnivel">
-      <select data-grpk="${i}">${Object.entries(GRUPOS).filter(([k]) => k === x.k || !usados.includes(k)).map(([k, g]) => `<option value="${k}" ${k === x.k ? "selected" : ""}>${g.t}</option>`).join("")}</select>
-      <select data-grpd="${i}" style="width:90px"><option value="asc" ${x.dir !== "desc" ? "selected" : ""}>A → Z</option><option value="desc" ${x.dir === "desc" ? "selected" : ""}>Z → A</option></select>
-      <button class="mv" data-grpdel="${i}" title="Quitar nivel" aria-label="Quitar nivel">🗑</button></div>`).join("")}
-    ${S.grupos.length < 3 && libresGrp.length ? `<button class="lnk fuerte" data-grpadd>${S.grupos.length ? "+ Añadir subgrupo" : "+ Agrupar"}</button>` : ""}
-  </div>` : "";
-  const nombreGrp = niveles.length ? `Agrupado por ${GRUPOS[niveles[0]].t}${niveles.length > 1 ? ` +${niveles.length - 1}` : ""}` : "Agrupar por";
-  const nOcultas = cp.ocultas.size;
-  const panelCols = S.colPanel ? `<div class="colpanel" data-colpanel><ul>${cp.orden.map((k, i) => {
-      const c = COLUMNAS.find(x => x.k === k), on = !cp.ocultas.has(k), ultima = on && vis.length === 1;
-      return `<li><label><input type="checkbox" data-colver="${k}" ${on ? "checked" : ""} ${ultima ? "disabled title=\"Tiene que quedar al menos una columna\"" : ""}> ${esc(c.t)}</label>
-        <button class="mv" data-colmov="${k}" data-d="-1" ${i === 0 ? "disabled" : ""} aria-label="Subir ${esc(c.t)}">▲</button><button class="mv" data-colmov="${k}" data-d="1" ${i === cp.orden.length - 1 ? "disabled" : ""} aria-label="Bajar ${esc(c.t)}">▼</button></li>`;
-    }).join("")}</ul><div class="pie"><button class="btn small" data-colreset>Restablecer</button><button class="btn small" data-colcerrar>Cerrar</button></div></div>` : "";
   const barra = barraTabla({
     q: S.q, ph: "Buscar en cualquier columna…", visibles: F.length, total: S.R.filas.length, hayFiltro: !!(S.q.trim() || S.filtro),
-    extra: `<span class="colwrap"><button class="btn small ${niveles.length ? "primary" : ""}" data-grpbtn aria-expanded="${!!S.grpPanel}">${esc(nombreGrp)}</button>${panelGrp}</span>
-    <span class="colwrap"><button class="btn small" data-colbtn aria-expanded="${!!S.colPanel}">${nOcultas ? `Columnas ${vis.length} de ${COLUMNAS.length}` : "Columnas"}</button>${panelCols}</span>
+    extra: `${botonesTabla("cargos")}
     ${(() => { const sinCC = F.filter(f => f.estado !== "fuera" && !f.cc?.c); return sinCC.length && CAT.centros.length ? `<label>Centro de costo para los ${sinCC.length} ${S.q.trim() || S.filtro ? "visibles " : ""}sin centro <select class="ccsel" data-ccmasivo="${sinCC.map(f => f.cg.id).join(",")}"><option value="">Elegir…</option>${CAT.centros.map(x => `<option value="${esc(x.c)}">${esc(x.c)} · ${esc(x.n)}</option>`).join("")}</select></label>` : ""; })()}
     ${(() => { const sinD = F.filter(f => f.estado !== "fuera" && !f.desc?.t); return sinD.length ? `<label>Descripción para los ${sinD.length} ${S.q.trim() || S.filtro ? "visibles " : ""}sin descripción <input class="descin" list="dl-desc" data-descmasivo="${sinD.map(f => f.cg.id).join(",")}" placeholder="Escribe y da Enter"></label>` : ""; })()}`,
   });
@@ -2469,38 +2498,38 @@ function pintarCargos() {
   enlazarTabla(ids);
 }
 
-function enlazarColumnas(v) {
-  const cp = prefsCols();
+function enlazarColumnas(v, t = "cargos") {
+  const T = TABLAS[t], cp = prefsCols(t), render = () => T.render();
   const btn = v.querySelector("[data-colbtn]");
-  if (btn) btn.onclick = e => { e.stopPropagation(); S.colPanel = !S.colPanel; S.grpPanel = false; renderCargos(); };
-  v.querySelector("[data-colcerrar]")?.addEventListener("click", () => { S.colPanel = false; renderCargos(); });
-  v.querySelector("[data-colreset]")?.addEventListener("click", () => { S.cols = null; try { localStorage.removeItem(COLS_KEY); } catch {} renderCargos(); });
+  if (btn) btn.onclick = e => { e.stopPropagation(); S.colPanel = !S.colPanel; S.grpPanel = false; render(); };
+  v.querySelector("[data-colcerrar]")?.addEventListener("click", () => { S.colPanel = false; render(); });
+  v.querySelector("[data-colreset]")?.addEventListener("click", () => { S[T.s] = null; try { localStorage.removeItem(T.key); } catch {} render(); });
   v.querySelectorAll("[data-colver]").forEach(i => i.onchange = () => {
     const k = i.dataset.colver;
-    if (i.checked) cp.ocultas.delete(k); else if (colsVisibles().length > 1) cp.ocultas.add(k);
-    guardarCols(); renderCargos();
+    if (i.checked) cp.ocultas.delete(k); else if (colsVisibles(t).length > 1) cp.ocultas.add(k);
+    guardarCols(t); render();
   });
   v.querySelectorAll("[data-colmov]").forEach(b => b.onclick = () => {
     const k = b.dataset.colmov, i = cp.orden.indexOf(k), j = i + +b.dataset.d;
     if (j < 0 || j >= cp.orden.length) return;
     [cp.orden[i], cp.orden[j]] = [cp.orden[j], cp.orden[i]];
-    guardarCols(); renderCargos();
+    guardarCols(t); render();
   });
   // Ancho: arrastrar el borde derecho del encabezado.
   v.querySelectorAll("[data-rz]").forEach(h => {
     h.onclick = e => e.stopPropagation();
-    h.ondblclick = e => { e.stopPropagation(); cp.anchos = {}; guardarCols(); renderCargos(); };
+    h.ondblclick = e => { e.stopPropagation(); cp.anchos = {}; guardarCols(t); render(); };
     h.onpointerdown = e => {
       e.preventDefault(); e.stopPropagation();
       const k = h.dataset.rz;
       if (!Object.keys(cp.anchos).length) {
         // Primer arrastre: se congelan todas en el ancho con que se ven, para que solo cambie esta.
-        v.querySelectorAll("table[data-tabla] thead th").forEach(th => { cp.anchos[th.dataset.k] = th.getBoundingClientRect().width; });
-        renderCargos();
+        v.querySelectorAll("table[data-tabla] thead th[data-k]").forEach(th => { cp.anchos[th.dataset.k] = th.getBoundingClientRect().width; });
+        render();
       }
       const x0 = e.clientX, w0 = cp.anchos[k] || 110;
       const tabla = $("#view table[data-tabla]"), colEl = tabla?.querySelector(`col[data-k="${k}"]`);
-      const otras = colsVisibles().filter(c => c.k !== k).reduce((a, c) => a + (cp.anchos[c.k] || 110), 0);
+      const otras = colsVisibles(t).filter(c => c.k !== k).reduce((a, c) => a + (cp.anchos[c.k] || 110), T.extra);
       const marca = tabla?.querySelector(`[data-rz="${k}"]`); marca?.classList.add("on");
       const mover = ev => {
         const w = Math.max(44, Math.round(w0 + ev.clientX - x0));
@@ -2508,7 +2537,7 @@ function enlazarColumnas(v) {
         if (colEl) colEl.style.width = w + "px";
         if (tabla) tabla.style.width = (otras + w) + "px";
       };
-      const soltar = () => { document.removeEventListener("pointermove", mover); document.removeEventListener("pointerup", soltar); marca?.classList.remove("on"); guardarCols(); };
+      const soltar = () => { document.removeEventListener("pointermove", mover); document.removeEventListener("pointerup", soltar); marca?.classList.remove("on"); guardarCols(t); };
       document.addEventListener("pointermove", mover);
       document.addEventListener("pointerup", soltar);
     };
@@ -2519,7 +2548,7 @@ document.addEventListener("click", e => {
   let rep = false;
   if (S.colPanel && !e.target.closest("[data-colpanel],[data-colbtn]")) { S.colPanel = false; rep = true; }
   if (S.grpPanel && !e.target.closest("[data-grppanel],[data-grpbtn]")) { S.grpPanel = false; rep = true; }
-  if (rep && S.tab === "cargos" && S.R) renderCargos();
+  if (rep && S.R && TABLAS[S.tab]) TABLAS[S.tab].render();
 });
 
 function enlazarTabla(ids) {
@@ -2538,13 +2567,7 @@ function enlazarTabla(ids) {
     S.orden = S.orden.k === k ? { k, dir: -S.orden.dir } : { k, dir: c.n ? -1 : 1 };
     renderCargos();
   });
-  const cambioGrp = () => { guardarGrupos(); S.colapsados.clear(); renderCargos(); };
-  v.querySelector("[data-grpbtn]")?.addEventListener("click", e => { e.stopPropagation(); S.grpPanel = !S.grpPanel; S.colPanel = false; renderCargos(); });
-  v.querySelectorAll("[data-grpk]").forEach(s => s.onchange = () => { S.grupos[+s.dataset.grpk].k = s.value; cambioGrp(); });
-  v.querySelectorAll("[data-grpd]").forEach(s => s.onchange = () => { S.grupos[+s.dataset.grpd].dir = s.value; cambioGrp(); });
-  v.querySelectorAll("[data-grpdel]").forEach(b => b.onclick = e => { e.stopPropagation(); S.grupos.splice(+b.dataset.grpdel, 1); cambioGrp(); });
-  v.querySelector("[data-grpadd]")?.addEventListener("click", e => { e.stopPropagation(); const k = Object.keys(GRUPOS).find(k => !S.grupos.some(x => x.k === k)); if (k) { S.grupos.push({ k, dir: "asc" }); cambioGrp(); } });
-  v.querySelectorAll("[data-alternar]").forEach(b => b.onclick = e => { e.stopPropagation(); S.colapsados = b.dataset.alternar === "1" ? new Set(ids) : new Set(); renderCargos(); });
+  enlazarGrupos(v, "cargos", ids);
   enlazarColumnas(v);
   enlazarBusqueda("q", renderCargos, () => { S.filtro = null; });
   enlazarDetalle();
@@ -2715,35 +2738,112 @@ function enlazarDetalle() {
 }
 
 function renderDocs() { conFoco(pintarDocs); }
+const COLUMNAS_DOCS = [
+  { k: "archivo", t: "Archivo", v: x => x.d.path },
+  { k: "carpeta", t: "Carpeta", v: x => x.carpeta },
+  { k: "tipo", t: "Tipo", v: x => x.tipo },
+  { k: "emisor", t: "Emisor", v: x => x.emisor },
+  { k: "total", t: "Total", n: 1, v: x => x.total ?? -Infinity },
+  { k: "uso", t: "Uso en el reembolso", v: x => x.uso },
+];
+const GRUPOS_DOCS = {
+  estado: { t: "Estado de uso", key: x => x.estadoUso },
+  tipo: { t: "Tipo", key: x => x.tipo },
+  emisor: { t: "Emisor", key: x => x.emisor || "Sin emisor" },
+  carpeta: { t: "Carpeta", key: x => x.carpeta || "(raíz del paquete)" },
+  cargo: { t: "Cargo AMEX", key: x => x.cargo || "Sin cargo" },
+  ext: { t: "Extensión", key: x => x.ext },
+};
+const CELDA_DOCS = {
+  // Con la columna Carpeta oculta, el archivo lleva su ruta completa.
+  archivo: x => `<td style="word-break:break-all">${esc(prefsCols("docs").ocultas.has("carpeta") ? x.d.path : basename(x.d.path))}</td>`,
+  carpeta: x => `<td class="dim">${esc(x.carpeta)}</td>`,
+  tipo: x => `<td>${esc(x.tipo)}</td>`,
+  emisor: x => `<td>${esc(x.emisor)}</td>`,
+  total: x => `<td class="n">${x.monto}</td>`,
+  uso: x => `<td>${x.cls ? `<span class="badge ${x.cls}">${esc(x.uso)}</span>` : esc(x.uso)}</td>`,
+};
+function filaDoc(d, R) {
+  let tipo, emisor = "", monto = "", total = null, uso, cls = "", estadoUso, cargo = "";
+  if (d.kind === "cfdi") {
+    tipo = /PASE/i.test(d.emisor) ? "CFDI PASE" : `CFDI ${d.tipo}`; emisor = d.emisor; monto = `${fmt(d.total)}${d.moneda !== "MXN" ? " " + d.moneda : ""}`;
+    total = d.moneda === "MXN" ? d.total : d.tc ? d.total * d.tc : null;
+  } else if (d.kind === "pdf") {
+    tipo = d.rep ? "PDF del CFDI" : d.pase ? "Estado PASE" : d.cfdiPdf ? "PDF de CFDI sin XML" : d.vacio ? "PDF escaneado" : d.recibo ? "Recibo de pago" : "Factura / PDF";
+    emisor = d.rep ? d.rep.emisor : d.factura ? `Factura ${d.factura}` : "";
+  } else tipo = d.kind === "listado" ? "Listado AMEX" : d.kind === "imagen" ? "Imagen" : "Otro archivo";
+  const u = R.uso.get(d) || (d.rep && R.uso.get(d.rep));
+  if (u) cargo = `${fFecha(u.f.cg.compra)} · ${u.f.cg.descripcion} · ${fmt(u.f.cg.importe)}`;
+  if (d.kind === "cfdi" && d.cruces) {
+    const en = d.cruces.filter(x => R.crUsados.has(x)), fuera = d.cruces.filter(x => !R.crUsados.has(x));
+    uso = `${en.length} de ${d.cruces.length} cruces en este corte (${fmt(en.reduce((s, x) => s + x.total, 0))})${fuera.length ? `; ${fuera.length} fuera del corte por ${fmt(fuera.reduce((s, x) => s + x.total, 0))}` : ""}`;
+    estadoUso = "Casetas PASE";
+    if (!d.cruces.length) { uso = "No pude leer los cruces del PDF"; cls = "warn"; }
+  } else if (d.kind === "listado") { uso = "Lista de cargos del paquete"; estadoUso = "Listado AMEX"; }
+  else if (d.rep) { uso = `Acompaña a ${basename(d.rep.path)}`; estadoUso = u ? (u.rol === "soporte" ? "Soporte" : "Respalda un cargo") : "Sin asignar"; }
+  else if (d.dupDe) { uso = `Duplicado de ${d.dupDe.path}`; cls = "warn"; estadoUso = "Duplicado"; }
+  else if (u) { uso = `${u.rol === "soporte" ? "Soporte de" : "Respalda"} ${u.f.cg.descripcion} (${fFecha(u.f.cg.compra)}, ${fmt(u.f.cg.importe)})`; estadoUso = u.rol === "soporte" ? "Soporte" : "Respalda un cargo"; }
+  else { uso = "Sin asignar a ningún cargo"; cls = "bad"; estadoUso = "Sin asignar"; }
+  const i = d.path.lastIndexOf("/"), carpeta = i > 0 ? d.path.slice(0, i) : "";
+  const ext = (d.path.match(/\.([^./]+)$/)?.[1] || "sin extensión").toLowerCase();
+  return { d, tipo, emisor, monto, total, uso, cls, estadoUso, cargo, carpeta, ext,
+    texto: [d.path, tipo, emisor, monto, uso, estadoUso].join(" ") };
+}
 function pintarDocs() {
-  const R = S.R;
-  const filas = [...S.docs].sort((a, b) => a.path.localeCompare(b.path)).map(d => {
-    let tipo, emisor = "", monto = "", uso, cls = "";
-    if (d.kind === "cfdi") {
-      tipo = /PASE/i.test(d.emisor) ? "CFDI PASE" : `CFDI ${d.tipo}`; emisor = d.emisor; monto = `${fmt(d.total)}${d.moneda !== "MXN" ? " " + d.moneda : ""}`;
-    } else if (d.kind === "pdf") {
-      tipo = d.rep ? "PDF del CFDI" : d.pase ? "Estado PASE" : d.cfdiPdf ? "PDF de CFDI sin XML" : d.vacio ? "PDF escaneado" : d.recibo ? "Recibo de pago" : "Factura / PDF";
-      emisor = d.rep ? d.rep.emisor : d.factura ? `Factura ${d.factura}` : "";
-    } else tipo = d.kind === "listado" ? "Listado AMEX" : d.kind === "imagen" ? "Imagen" : "Otro archivo";
-    if (d.kind === "cfdi" && d.cruces) {
-      const en = d.cruces.filter(x => R.crUsados.has(x)), fuera = d.cruces.filter(x => !R.crUsados.has(x));
-      uso = `${en.length} de ${d.cruces.length} cruces en este corte (${fmt(en.reduce((s, x) => s + x.total, 0))})${fuera.length ? `; ${fuera.length} fuera del corte por ${fmt(fuera.reduce((s, x) => s + x.total, 0))}` : ""}`;
-      if (!d.cruces.length) { uso = "No pude leer los cruces del PDF"; cls = "warn"; }
-    } else if (d.kind === "listado") uso = "Lista de cargos del paquete";
-    else if (d.rep) uso = `Acompaña a ${basename(d.rep.path)}`;
-    else if (d.dupDe) { uso = `Duplicado de ${d.dupDe.path}`; cls = "warn"; }
-    else if (R.uso.has(d)) { const u = R.uso.get(d); uso = `${u.rol === "soporte" ? "Soporte de" : "Respalda"} ${u.f.cg.descripcion} (${fFecha(u.f.cg.compra)}, ${fmt(u.f.cg.importe)})`; }
-    else { uso = "Sin asignar a ningún cargo"; cls = "bad"; }
-    return { texto: [d.path, tipo, emisor, monto, uso].join(" "), html: `<tr><td class="dim" style="word-break:break-all">${esc(d.path)}</td><td>${tipo}</td><td>${esc(emisor)}</td><td class="n">${monto}</td>
-      <td>${cls ? `<span class="badge ${cls}">${esc(uso)}</span>` : esc(uso)}</td><td><span class="acc" style="display:flex;gap:4px">${d.kind === "pdf" ? `<button class="btn small" data-ver="${d.id}">Ver</button>` : ""}${d.kind !== "listado" ? `<button class="btn small" data-sust="${d.id}">Sustituir</button><button class="btn small" data-quitar="${d.id}">Quitar</button>` : ""}</span></td></tr>` };
-  });
-  const vis = S.qDocs.trim() ? filas.filter(x => coincideTexto(x.texto, S.qDocs.trim())) : filas;
-  $("#view").innerHTML = barraTabla({ q: S.qDocs, ph: "Buscar en cualquier columna…", visibles: vis.length, total: filas.length, hayFiltro: !!S.qDocs.trim() })
-    + (vis.length
-      ? `<div class="scroll"><table><thead><tr><th>Archivo</th><th>Tipo</th><th>Emisor</th><th class="n">Total</th><th>Uso en el reembolso</th><th></th></tr></thead><tbody>${vis.map(x => x.html).join("")}</tbody></table></div>`
-      : `<div class="scroll"><div class="empty">Ningún renglón coincide con el filtro.</div></div>`);
-  enlazarAcciones($("#view"));
+  const R = S.R, t = "docs", vis = colsVisibles(t), cp = prefsCols(t);
+  const col = COLUMNAS_DOCS.find(c => c.k === S.ordenDocs.k) || COLUMNAS_DOCS[0], dir = S.ordenDocs.dir;
+  const filas = S.docs.map(d => filaDoc(d, R));
+  let F = [...filas].sort((a, b) => dir * cmpVal(col.v(a), col.v(b)) || a.d.path.localeCompare(b.d.path));
+  if (S.qDocs.trim()) F = F.filter(x => coincideTexto(x.texto, S.qDocs.trim()));
+  const niveles = S.gruposDocs.map(x => x.k).filter(k => GRUPOS_DOCS[k]);
+  const iTot = vis.findIndex(c => c.k === "total"), nCols = vis.length + 1;
+  const suma = fs => fs.reduce((a, x) => a + (x.total || 0), 0);
+  const filaGrupo = (etiqueta, fs) => iTot < 0
+    ? `<td colspan="${nCols}">${etiqueta}</td>`
+    : `${iTot ? `<td colspan="${iTot}">${etiqueta}</td>` : ""}<td class="n">${iTot ? "" : `<div style="text-align:left">${etiqueta}</div>`}${fmtZ(suma(fs))}</td>${nCols - iTot - 1 > 0 ? `<td colspan="${nCols - iTot - 1}"></td>` : ""}`;
+  const ids = [];
+  const bloque = (fs, nivel, ruta) => {
+    const g = GRUPOS_DOCS[niveles[nivel]];
+    if (!g) return fs.map(x => `<tr>${vis.map(c => CELDA_DOCS[c.k](x)).join("")}<td><span class="acc" style="display:flex;gap:4px">${x.d.kind === "pdf" ? `<button class="btn small" data-ver="${x.d.id}">Ver</button>` : ""}${x.d.kind !== "listado" ? `<button class="btn small" data-sust="${x.d.id}">Sustituir</button><button class="btn small" data-quitar="${x.d.id}">Quitar</button>` : ""}</span></td></tr>`).join("");
+    const mapa = new Map();
+    fs.forEach(x => { const k = g.key(x); if (!mapa.has(k)) mapa.set(k, []); mapa.get(k).push(x); });
+    const gdir = S.gruposDocs[nivel]?.dir === "desc" ? -1 : 1;
+    const ks = [...mapa.keys()].sort((a, b) => col.k === "total" ? dir * (suma(mapa.get(a)) - suma(mapa.get(b))) : gdir * cmpVal(a, b));
+    return ks.map(k => {
+      const id = ruta + "|" + k, cerrado = S.colapsadosDocs.has(id), n = mapa.get(k).length;
+      ids.push(id);
+      const etiqueta = `<span class="chev">›</span> ${esc(k)}<span class="dim">${n} ${n === 1 ? "documento" : "documentos"}</span>`;
+      return `<tr class="grp l${nivel}" data-gd="${esc(id)}" tabindex="0" aria-expanded="${!cerrado}">${filaGrupo(etiqueta, mapa.get(k))}</tr>` + (cerrado ? "" : bloque(mapa.get(k), nivel + 1, id));
+    }).join("");
+  };
+  const barra = barraTabla({ q: S.qDocs, ph: "Buscar en cualquier columna…", visibles: F.length, total: filas.length, hayFiltro: !!S.qDocs.trim(), extra: botonesTabla(t) });
+  if (!F.length) { $("#view").innerHTML = barra + `<div class="scroll"><div class="empty">Ningún renglón coincide con el filtro.</div></div>`; enlazarDocs([]); return; }
+  const fijo = Object.keys(cp.anchos).length > 0;
+  const colgroup = fijo ? `<colgroup>${vis.map(c => `<col data-k="${c.k}" style="width:${Math.round(cp.anchos[c.k] || 110)}px">`).join("")}<col style="width:${TABLAS.docs.extra}px"></colgroup>` : "";
+  const tw = fijo ? `style="width:${vis.reduce((a, c) => a + Math.round(cp.anchos[c.k] || 110), TABLAS.docs.extra)}px"` : "";
+  const th = c => { const on = c.k === col.k; return `<th class="${c.n ? "n" : ""}" data-k="${c.k}" aria-sort="${on ? (dir > 0 ? "ascending" : "descending") : "none"}"><button class="sort ${on ? "on" : ""}" data-sort="${c.k}">${c.t}<span class="ar" aria-hidden="true">${on && dir < 0 ? "▼" : "▲"}</span></button><span class="rz" data-rz="${c.k}" title="Arrastra para cambiar el ancho; doble clic regresa al ancho automático"></span></th>`; };
+  $("#view").innerHTML = barra + `<div class="scroll"><table class="${fijo ? "fijo" : ""}" data-tabla="docs" ${tw}>${colgroup}
+    <thead><tr>${vis.map(th).join("")}<th></th></tr></thead>
+    <tbody>${bloque(F, 0, "")}</tbody>
+    <tfoot><tr>${filaGrupo(`${F.length} documentos`, F)}</tr></tfoot>
+  </table></div>`;
+  enlazarDocs(ids);
+}
+function enlazarDocs(ids) {
+  const v = $("#view");
+  enlazarAcciones(v);
   enlazarBusqueda("qDocs", renderDocs);
+  enlazarColumnas(v, "docs");
+  enlazarGrupos(v, "docs", ids);
+  v.querySelectorAll("tr.grp[data-gd]").forEach(tr => {
+    tr.onclick = () => { const id = tr.dataset.gd; S.colapsadosDocs.has(id) ? S.colapsadosDocs.delete(id) : S.colapsadosDocs.add(id); renderDocs(); };
+    tr.onkeydown = e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); tr.click(); } };
+  });
+  v.querySelectorAll("[data-sort]").forEach(b => b.onclick = () => {
+    const k = b.dataset.sort, c = COLUMNAS_DOCS.find(c => c.k === k);
+    S.ordenDocs = S.ordenDocs.k === k ? { k, dir: -S.ordenDocs.dir } : { k, dir: c.n ? -1 : 1 };
+    renderDocs();
+  });
 }
 
 async function verPdf(id) {
@@ -2778,7 +2878,7 @@ drop.addEventListener("dragover", e => { e.preventDefault(); drop.classList.add(
 drop.addEventListener("dragleave", () => drop.classList.remove("over"));
 drop.addEventListener("drop", e => { e.preventDefault(); drop.classList.remove("over"); agregar([...e.dataTransfer.files]); });
 $("#reset").onclick = () => { limpiarTrabajo(); error(""); aviso(""); render(); };
-document.querySelectorAll(".tabs button").forEach(b => b.onclick = () => { S.tab = b.dataset.tab; render(); });
+document.querySelectorAll(".tabs button").forEach(b => b.onclick = () => { S.tab = b.dataset.tab; S.colPanel = S.grpPanel = false; render(); });
 $("#v-close").onclick = () => $("#viewer").close();
 $("#btn-reporte").onclick = abrirReporte;
 $("#rep-cerrar").onclick = () => $("#dlg-rep").close();

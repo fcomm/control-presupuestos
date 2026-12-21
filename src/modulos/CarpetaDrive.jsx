@@ -834,7 +834,10 @@ function CrearDesdeCarpetaModal({ unidad, carpeta, ruta, transacciones, proveedo
    compra. Nada se crea sin revisar: se crean como borradores ligados a su
    carpeta, con la compra y la factura ya registradas como adjuntos.
    ====================================================================== */
-const esCompraP = (n) => /^P.*\.pdf$/i.test(String(n || "").trim());
+/* v3.111.0: la compra es el PDF que empieza con P, salvo las órdenes de compra (PO…), que no se toman.
+   El nombre del archivo es el folio de la compra SAE. */
+const esCompraP = (n) => /^P(?!O)[^.]*.*\.pdf$/i.test(String(n || "").trim());
+const folioDeArchivo = (n) => String(n || "").trim().replace(/\.pdf$/i, "").trim().toUpperCase();
 const esXml = (f) => /\.xml$/i.test(f.nombre) || /xml/i.test(f.mime || "");
 const esPdf = (f) => /\.pdf$/i.test(f.nombre) || /pdf/i.test(f.mime || "");
 const baseNombre = (n) => String(n || "").replace(/\.(pdf|xml)$/i, "").toUpperCase().replace(/[^A-Z0-9]/g, "");
@@ -951,7 +954,8 @@ export function CrearDelDiaModal({ unidad, transacciones = [], proveedores = [],
         const adjBase = [{ cat: "soporte", f }, ...(l.orden ? [{ cat: "soporte", f: l.orden.f }] : [])];
         const filaBase = { clave: f.id, e, f, carpetaNombre: l.carpetaNombre, region: l.region, avisos: [], adjuntos: [...adjBase] };
         if (l.error) { out.push({ ...filaBase, estado: "error", avisos: [l.error] }); continue; }
-        const folioN = normFolio(datos.folio_compra || f.nombre);
+        const folioCompra = folioDeArchivo(f.nombre) || datos.folio_compra || "";
+        const folioN = normFolio(folioCompra);
         const previas = txU.filter((t) => t.folio_compra_sae && normFolio(t.folio_compra_sae) === folioN);
 
         // Facturas: XML de ingreso del mismo lugar.
@@ -1013,7 +1017,7 @@ export function CrearDelDiaModal({ unidad, transacciones = [], proveedores = [],
             proveedor_id: prov?.id || "", proveedor: prov?.nombre || datos.proveedor_nombre || "",
             concepto_detallado: esConcepto ? f.sub.nombre : (datos.concepto || ""),
             importe: p.importe ?? "", subtotal: p.subtotal ?? null, iva: p.iva ?? null, ret_isr: p.ret_isr || null, ret_iva: p.ret_iva || null,
-            moneda, folio_compra_sae: datos.folio_compra || "", folio_factura: folioFac,
+            moneda, folio_compra_sae: folioCompra, folio_factura: folioFac,
             banco_importado: datos.banco || null, clabe_importada: datos.clabe || datos.cuenta_bancaria || null,
             zona: zona?.nombre || "", proyecto: proyecto?.nombre || "",
             ...(p.fac?.c.metodo ? { metodo_pago: p.fac.c.metodo } : {}),
@@ -1025,7 +1029,7 @@ export function CrearDelDiaModal({ unidad, transacciones = [], proveedores = [],
           if (previas.length) fila.avisos.push(`La compra ya tiene ${previas.length} transacción(es) con otras facturas: ${previas.map((t) => t.folio_factura || t.folio_transaccion).join(", ")}.`);
           const dup = prov && txU.find((t) => t.proveedor_id === prov.id && Math.abs((Number(t.importe) || 0) - (Number(p.importe) || 0)) < 0.01
             && t.dia && t.dia >= sumarDias(fecha, -20) && t.dia <= sumarDias(fecha, 20)
-            && !(t.folio_compra_sae && datos.folio_compra && normFolio(t.folio_compra_sae) !== normFolio(datos.folio_compra)));
+            && !(t.folio_compra_sae && normFolio(t.folio_compra_sae) !== folioN));
           if (dup) { fila.duplicado = dup; fila.avisos.push(`Posible duplicado: ${dup.folio_transaccion || "(borrador)"} · ${fmtMonto(dup)} · ${dup.dia}.`); }
           fila.estado = !p.importe ? "error" : prov && !dup && datos.tipo_doc !== "orden" && !previas.length ? "lista" : "revisar";
           out.push(fila);
@@ -1048,7 +1052,7 @@ export function CrearDelDiaModal({ unidad, transacciones = [], proveedores = [],
         });
       }
       sinCompra.forEach(({ e, archivos }) => out.push({ clave: e.proveedor.id, e, carpetaNombre: e.proveedor.nombre, region: e.region || "", estado: "sin_compra",
-        avisos: [archivos.length ? `Ninguno de sus ${archivos.length} archivo(s) empieza con P y es PDF.` : "Carpeta vacía."], adjuntos: [] }));
+        avisos: [archivos.length ? `Ninguno de sus ${archivos.length} archivo(s) es una compra (PDF que empieza con P, sin contar las PO).` : "Carpeta vacía."], adjuntos: [] }));
       if (!vivo.current) return;
       setFilas(out);
       setMarcadas(new Set(out.filter((x) => x.estado === "lista").map((x) => x.clave)));
@@ -1129,7 +1133,7 @@ export function CrearDelDiaModal({ unidad, transacciones = [], proveedores = [],
                     <td style={td}>
                       <div style={{ fontSize: 11.5, color: T.textDim }}>{[x.region, x.carpetaNombre].filter(Boolean).join(" › ")}</div>
                       {x.f && <a href={x.f.url} target="_blank" rel="noreferrer" style={{ color: T.accent }}>{x.f.sub ? `${x.f.sub.nombre} › ` : ""}{x.f.nombre}</a>}
-                      {x.datos?.folio_compra && <div style={{ fontSize: 11.5, color: T.textFaint }}>{x.datos.tipo_doc === "orden" ? "Orden" : "Compra"} {x.datos.folio_compra}{x.parte ? ` · factura ${x.parte}` : ""}{x.adjuntos.length > 1 && x.datos.orden_compra && x.datos.tipo_doc !== "orden" ? ` · OC ${x.datos.orden_compra}` : ""}</div>}
+                      {x.seed?.folio_compra_sae && <div style={{ fontSize: 11.5, color: T.textFaint }}>Compra SAE {x.seed.folio_compra_sae}{x.parte ? ` · factura ${x.parte}` : ""}{x.adjuntos.length > 1 && x.datos.orden_compra && x.datos.tipo_doc !== "orden" ? ` · OC ${x.datos.orden_compra}` : ""}</div>}
                     </td>
                     <td style={td}>{x.seed ? (x.prov ? x.prov.nombre : <span style={{ color: T.amberDim }}>{x.seed.proveedor || "—"} (no está en catálogo)</span>) : ""}</td>
                     <td style={{ ...td, maxWidth: 260 }}>{x.seed?.concepto_detallado || ""}</td>

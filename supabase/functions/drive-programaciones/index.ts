@@ -238,13 +238,94 @@ async function subirBlob(unidad: string, carpetaId: string, nombre: string, blob
   return d.id as string;
 }
 
-async function sincronizar(sb: ReturnType<typeof createClient>, txId: string) {
+/* v3.113.0: el expediente deja de ser el paso intermedio de las transacciones. Lo que se adjunta
+   espera en Supabase (búfer) y, en cuanto la transacción tiene carpeta del día, se sube a ella, queda
+   registrado como archivo de la carpeta (vinculado_drive) y se borra del búfer. Si la transacción
+   cambia de carpeta, sus archivos se MUEVEN (no se copian). El REG sigue yendo a su expediente. */
+const BUCKET = "solicitudes-adjuntos";
+async function subirDelBufer(sb: ReturnType<typeof createClient>, unidad: string, txId: string, carpetaId: string) {
+  const { data: pend } = await sb.from("adjuntos").select("id, categoria, nombre, mime, storage_path, intentos")
+    .eq("entidad", "transaccion").eq("entidad_id", txId).in("categoria", CATS_TX)
+    .eq("estado", "en_transito").not("storage_path", "is", null);
+  const subidos: string[] = [], errores: string[] = [];
+  for (const a of (pend || []) as { id: string; categoria: string; nombre: string; mime: string | null; storage_path: string; intentos: number | null }[]) {
+    // Se aparta (en_transito → subiendo) para que dos llamadas no lo suban dos veces.
+    const { data: mio } = await sb.from("adjuntos").update({ estado: "subiendo" }).eq("id", a.id).eq("estado", "en_transito").select("id");
+    if (!mio?.length) continue;
+    const nombre = `${PREFIJO[a.categoria] || "SOPORTE"} - ${limpiarNombre(a.nombre)}`;
+    try {
+      const { data: blob, error } = await sb.storage.from(BUCKET).download(a.storage_path);
+      if (error || !blob) throw new Error(error?.message || "no se pudo leer del búfer");
+      const fd = new FormData();
+      fd.append("metadata", new Blob([JSON.stringify({ name: nombre, parents: [carpetaId] })], { type: "application/json" }));
+      fd.append("file", blob, nombre);
+      const d = await g(unidad, `https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&supportsAllDrives=true&fields=id,webViewLink`, { method: "POST", body: fd });
+      const { error: e2 } = await sb.from("adjuntos").update({
+        drive_file_id: d.id, drive_link: d.webViewLink || null, estado: "en_drive", vinculado_drive: true,
+        storage_path: null, ultimo_error: null, verificado_en: new Date().toISOString(),
+      }).eq("id", a.id);
+      if (e2) throw new Error(e2.message);
+      await sb.storage.from(BUCKET).remove([a.storage_path]);   // si falla, queda un objeto huérfano: el archivo ya está a salvo
+      subidos.push(nombre);
+    } catch (e) {
+      await sb.from("adjuntos").update({ estado: "en_transito", ultimo_error: String((e as Error).message || e).slice(0, 500), intentos: (a.intentos || 0) + 1 }).eq("id", a.id);
+      errores.push(`${a.nombre}: ${(e as Error).message}`);
+    }
+  }
+  return { subidos, errores };
+}
+/* Mueve un archivo a la carpeta. Si Drive no deja moverlo (es de otra cuenta), lo copia y manda el
+   original a la papelera; devuelve el id con el que queda. */
+async function moverA(unidad: string, fileId: string, carpetaId: string, nombre?: string) {
+  const m = await meta(unidad, fileId);
+  const padres: string[] = m.parents || [];
+  if (padres.includes(carpetaId)) return { id: fileId, movido: false };
+  // Ya está en una subcarpeta de la carpeta (p. ej. "SOPORTE F-22C42"): se queda donde está.
+  for (const p of padres) {
+    try { const mp = await meta(unidad, p); if ((mp.parents || []).includes(carpetaId)) return { id: fileId, movido: false }; } catch { /* */ }
+  }
+  try {
+    await g(unidad, `${DRIVE}/files/${encodeURIComponent(fileId)}?supportsAllDrives=true&addParents=${encodeURIComponent(carpetaId)}&removeParents=${encodeURIComponent(padres.join(","))}&fields=id`,
+      { method: "PATCH", headers: { "Content-Type": "application/json" }, body: "{}" });
+    return { id: fileId, movido: true };
+  } catch (e) {
+    const blob = await bajarConAlgunaCuenta(unidad, fileId);
+    if (!blob) throw e;
+    const nuevo = await subirBlob(unidad, carpetaId, nombre || m.name, blob);
+    try { await g(unidad, `${DRIVE}/files/${encodeURIComponent(fileId)}?supportsAllDrives=true&fields=id`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ trashed: true }) }); } catch { /* sin permiso: se queda */ }
+    return { id: nuevo, movido: true };
+  }
+}
+/* Los archivos de la transacción que viven en su carpeta (vinculados) y quedaron en otra: se mueven. */
+async function moverVinculados(sb: ReturnType<typeof createClient>, unidad: string, txId: string, carpetaId: string) {
+  const { data: vs } = await sb.from("adjuntos").select("id, nombre, drive_file_id")
+    .eq("entidad", "transaccion").eq("entidad_id", txId).eq("vinculado_drive", true).eq("estado", "en_drive").not("drive_file_id", "is", null);
+  const movidos: string[] = [], errores: string[] = [];
+  for (const a of (vs || []) as { id: string; nombre: string; drive_file_id: string }[]) {
+    try {
+      // Si la carpeta guarda otras transacciones y el archivo también es de ellas, se queda donde está.
+      const r = await moverA(unidad, a.drive_file_id, carpetaId, a.nombre);
+      if (r.id !== a.drive_file_id) await sb.from("adjuntos").update({ drive_file_id: r.id, drive_link: `https://drive.google.com/file/d/${r.id}/view` }).eq("id", a.id);
+      if (r.movido) movidos.push(a.nombre);
+    } catch (e) { errores.push(`${a.nombre}: ${(e as Error).message}`); }
+  }
+  return { movidos, errores };
+}
+
+async function sincronizar(sb: ReturnType<typeof createClient>, txId: string, soloPropios = false) {
   const { tx, unidad, carpeta, ruta, nueva } = await asegurarCarpetaTx(sb, txId);
+  const mv = await moverVinculados(sb, unidad, tx.id, carpeta.id);
+  const bu = await subirDelBufer(sb, unidad, tx.id, carpeta.id);
+  if (soloPropios) {
+    return { ok: true, transaccion_id: tx.id, folio: tx.folio_transaccion, carpeta_id: carpeta.id,
+      carpeta_url: carpeta.webViewLink || `https://drive.google.com/drive/folders/${carpeta.id}`, ruta, nueva,
+      copiados: [...bu.subidos, ...mv.movidos], pendientes: [], errores: [...mv.errores, ...bu.errores] };
+  }
   // Adjuntos de la transacción + los de su Solicitud (y del concepto de la Solicitud).
   const lista: { id: string; categoria: string; nombre: string; drive_file_id: string | null; storage_path: string | null; mime: string | null }[] = [];
   const sel = "id, categoria, nombre, drive_file_id, storage_path, mime, estado";
   // v3.81.0: los reconocidos en la carpeta ligada (vinculado_drive) ya están en ella: no se copian.
-  const a1 = await sb.from("adjuntos").select(sel).eq("entidad", "transaccion").eq("entidad_id", tx.id).in("categoria", CATS_TX).neq("estado", "por_borrar").eq("vinculado_drive", false);
+  const a1 = await sb.from("adjuntos").select(sel).eq("entidad", "transaccion").eq("entidad_id", tx.id).in("categoria", CATS_TX).neq("estado", "por_borrar").eq("vinculado_drive", false).not("drive_file_id", "is", null);
   lista.push(...(a1.data || []));
   if (tx.solicitud_id) {
     const a2 = await sb.from("adjuntos").select(sel).eq("entidad", "solicitud").eq("entidad_id", tx.solicitud_id).neq("estado", "por_borrar");
@@ -261,8 +342,16 @@ async function sincronizar(sb: ReturnType<typeof createClient>, txId: string) {
   const yaCopiados = new Set<string>();
   for (const h of (hechos || []) as { id: string; adjunto_id: string; drive_file_id: string }[]) {
     let vigente = false;
-    try { const m = await meta(unidad, h.drive_file_id); vigente = !m.trashed && (m.parents || []).includes(carpeta.id); }
-    catch { vigente = false; }
+    try {
+      const m = await meta(unidad, h.drive_file_id);
+      if (!m.trashed && (m.parents || []).includes(carpeta.id)) vigente = true;
+      else if (!m.trashed) {
+        // v3.113.0: la transacción cambió de carpeta: la copia se mueve, no se hace otra.
+        const r = await moverA(unidad, h.drive_file_id, carpeta.id);
+        if (r.id !== h.drive_file_id) await sb.from("drive_prog_archivos").update({ drive_file_id: r.id }).eq("id", h.id);
+        vigente = true;
+      }
+    } catch { vigente = false; }
     if (vigente) yaCopiados.add(h.adjunto_id);
     else await sb.from("drive_prog_archivos").delete().eq("id", h.id);
   }
@@ -302,7 +391,7 @@ async function sincronizar(sb: ReturnType<typeof createClient>, txId: string) {
   return {
     ok: true, transaccion_id: tx.id, folio: tx.folio_transaccion, carpeta_id: carpeta.id,
     carpeta_url: carpeta.webViewLink || `https://drive.google.com/drive/folders/${carpeta.id}`, ruta, nueva,
-    copiados, pendientes, errores,
+    copiados: [...bu.subidos, ...mv.movidos, ...copiados], pendientes, errores: [...mv.errores, ...bu.errores, ...errores],
   };
 }
 
@@ -330,7 +419,7 @@ async function ligar(sb: ReturnType<typeof createClient>, txId: string, carpetaT
     ruta: nombres.join(" / "), origen,
   });
   if (error) throw new Falla(`No se pudo guardar la liga: ${error.message}`);
-  if (!copiar) return { ok: true, transaccion_id: tx.id, carpeta_id: id, ruta: nombres.join(" / "), copiados: [], pendientes: [], errores: [] };
+  if (!copiar) return await sincronizar(sb, txId, true);
   return await sincronizar(sb, txId);
 }
 
@@ -709,6 +798,12 @@ Deno.serve(async (req) => {
       case "escanear_mes": return json(await escanearMes(sb, body.unidad || "", body.mes_id || ""));
       case "escanear_carpeta": return json(await escanearCarpeta(sb, body.unidad || "", body.carpeta || ""));
       case "candidatas": return json(await candidatas(sb, body.transaccion_id!));
+      case "subir_pendientes": {
+        // Tras adjuntar: si la transacción ya tiene carpeta, lo del búfer sube de una vez; si no, espera.
+        const { data: liga } = await sb.from("drive_prog_carpetas").select("transaccion_id").eq("transaccion_id", body.transaccion_id).maybeSingle();
+        if (!liga) return json({ ok: true, sin_carpeta: true });
+        return json(await sincronizar(sb, body.transaccion_id!, true));
+      }
       case "sincronizar_varias": {
         // Para el Reporte con Folio: una por una; las que no se pueden se reportan sin detener las demás.
         const res = [];

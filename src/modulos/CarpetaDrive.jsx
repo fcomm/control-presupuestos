@@ -603,14 +603,18 @@ function CrearDesdeCarpetaModal({ unidad, carpeta, ruta, transacciones, proveedo
   const [datos, setDatos] = useState(null);       // resultado del PDF
   const [origen, setOrigen] = useState("");       // nombre del PDF leído
   const [cat, setCat] = useState({ zonas: [], proyectos: [], cuentas: [] });
+  const [todos, setTodos] = useState([]);
   const [arrastre, setArrastre] = useState(false);
   const inputRef = useRef(null);
 
   useEffect(() => {
     invocarDrive({ accion: "listar", unidad, carpeta: carpeta.id })
       .then((r) => {
-        const pdfs = (r.items || []).filter((x) => !x.carpeta && (/pdf/i.test(x.mime || "") || /\.pdf$/i.test(x.nombre)));
-        pdfs.sort((a, b) => Number(pareceCompra(b.nombre)) - Number(pareceCompra(a.nombre)));
+        /* v3.114.0: también la factura (XML o PDF). Orden: compra, XML, otros PDF. */
+        const pdfs = (r.items || []).filter((x) => !x.carpeta && (/pdf|xml/i.test(x.mime || "") || /\.(pdf|xml)$/i.test(x.nombre)));
+        const peso = (x) => (pareceCompra(x.nombre) || esCompraP(x.nombre) ? 2 : /\.xml$/i.test(x.nombre) ? 1 : 0);
+        pdfs.sort((a, b) => peso(b) - peso(a));
+        setTodos(r.items || []);
         setArchivos(pdfs);
         const libre = pdfs.find((a) => !registradaPor(a.nombre)) || pdfs[0];
         if (libre) setElegido(libre.id);
@@ -622,11 +626,46 @@ function CrearDesdeCarpetaModal({ unidad, carpeta, ruta, transacciones, proveedo
     ]).then(([z, p]) => setCat((c) => ({ ...c, zonas: z.data || [], proyectos: p.data || [] })));
   }, [unidad, carpeta.id]);
 
+  /* v3.114.0: una factura también sirve. El XML del CFDI se lee exacto; si se elige el PDF de la
+     factura y en la carpeta está su XML (mismo nombre), se usa el XML; si no, el PDF se lee con IA. */
+  const deFactura = (c, como) => ({
+    ok: true, tipo: "factura", como, avisos: [],
+    total: c.total, subtotal: c.subtotal, iva: c.iva, ret_isr: c.ret_isr || 0, ret_iva: c.ret_iva || 0,
+    moneda: String(c.moneda || "MXN").toUpperCase() === "USD" ? "USD" : "MXN",
+    rfc: String(c.rfc || c.proveedor_rfc || "").toUpperCase().replace(/[^A-Z0-9&Ñ]/g, "") || null,
+    proveedor_nombre: c.nombre || c.proveedor_nombre || null,
+    referencia: c.folio || null, uuid: c.uuid || null, metodo: c.metodo || null, forma: c.forma || null,
+    fecha_factura: c.fecha || null,
+    concepto: (c.conceptos || []).map((x) => (typeof x === "string" ? x : x.descripcion)).filter(Boolean).slice(0, 4).join(" / ") || null,
+  });
   const procesar = async (bytes, nombre) => {
     setError(""); setDatos(null);
+    if (/\.xml$/i.test(nombre)) {
+      const c = leerCfdiTexto(new TextDecoder().decode(bytes));
+      if (!c) throw new Error(`${nombre}: no es el XML de un CFDI.`);
+      if (c.tipo === "P") throw new Error(`${nombre}: es un complemento de pago (REP), no una factura.`);
+      setDatos(deFactura(c, "XML del CFDI (lectura exacta)")); setOrigen(nombre); return;
+    }
     const r = await leerDocumentoPagoPdf(bytes);
-    if (!r.ok) throw new Error(`${nombre}: ${r.error}`);
-    setDatos(r); setOrigen(nombre);
+    if (r.ok) { setDatos(r); setOrigen(nombre); return; }
+    // ¿Es una factura? Primero su XML en la carpeta.
+    const base = baseNombre(nombre);
+    const xml = todos.find((x) => !x.carpeta && /\.xml$/i.test(x.nombre) && baseNombre(x.nombre) === base);
+    if (xml) {
+      setLeyendo(`Leyendo ${xml.nombre}…`);
+      const d = await invocarDrive({ accion: "descargar", unidad, archivo: xml.id });
+      const c = leerCfdiTexto(new TextDecoder().decode(b64aBytes(d.base64)));
+      if (c && c.tipo !== "P") { setDatos(deFactura(c, `XML de la factura (${xml.nombre})`)); setOrigen(nombre); return; }
+    }
+    setLeyendo(`Leyendo ${nombre} con IA… puede tardar unos segundos.`);
+    let b = ""; for (let i = 0; i < bytes.length; i += 0x8000) b += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+    const { data, error: e } = await supabase.functions.invoke("leer-documento", { body: { archivo_base64: btoa(b), media_type: "application/pdf", modelo: "haiku" } });
+    let msg = e?.message;
+    if (e) { try { const j = await e.context?.json?.(); if (j?.error) msg = j.error; } catch { /* */ } }
+    if (e || data?.error || !data?.datos) throw new Error(`${nombre}: no es una compra de Aspel ni una Solicitud de pago, y no se pudo leer como factura (${msg || data?.error || "sin datos"}).`);
+    const f = deFactura(data.datos, `leído con IA (${data.modelo || "Haiku"}): revísalo`);
+    f.avisos.push("Leído con IA: confirma importe, RFC y folio antes de guardar.");
+    setDatos(f); setOrigen(nombre);
   };
   const leerDeDrive = async () => {
     const a = (archivos || []).find((x) => x.id === elegido);
@@ -671,8 +710,11 @@ function CrearDesdeCarpetaModal({ unidad, carpeta, ruta, transacciones, proveedo
   const provCla = !provSae && !provRfc && provClabe ? provsU.find((p) => p.id === provClabe) : null;
   const provNom = !provSae && !provRfc && !provCla && datos?.proveedor_nombre
     ? provsU.map((p) => ({ p, s: parecido(datos.proveedor_nombre, p.nombre) })).filter((x) => x.s >= 0.8).sort((a, b) => b.s - a.s)[0]?.p || null : null;
-  const prov = provSae || provRfc || provCla || provNom;
-  const provDe = provSae ? `catálogo (SAE ${datos.sae})` : provRfc ? "catálogo (RFC)" : provCla ? "catálogo (CLABE)" : provNom ? "catálogo (nombre parecido: revísalo)" : "PDF";
+  const saeRuta = iProv >= 0 ? (sinFechaProv(nombres[iProv]).match(/(\d{1,6})/) || [])[1] : null;
+  const provCarp = datos && !provSae && !provRfc && !provCla && !provNom && saeRuta
+    ? provsU.find((p) => String(Number(String(p.id_sae || "").replace(/\D/g, "")) || "") === String(Number(saeRuta))) || null : null;
+  const prov = provSae || provRfc || provCla || provNom || provCarp;
+  const provDe = provSae ? `catálogo (SAE ${datos.sae})` : provRfc ? "catálogo (RFC)" : provCla ? "catálogo (CLABE)" : provNom ? "catálogo (nombre parecido: revísalo)" : provCarp ? `catálogo (SAE ${saeRuta} de la carpeta)` : "documento";
   useEffect(() => {
     if (!prov?.id) return;
     supabase.from("proveedor_cuentas").select("id, clabe, banco").eq("proveedor_id", prov.id)
@@ -700,6 +742,8 @@ function CrearDesdeCarpetaModal({ unidad, carpeta, ruta, transacciones, proveedo
       banco_importado: datos.banco || null, clabe_importada: datos.clabe || null,
       zona: zona?.nombre || "", proyecto: proyecto?.nombre || "",
       ...(datos.solicitante ? { solicitante: datos.solicitante } : {}),
+      ...(datos.metodo ? { metodo_pago: datos.metodo } : {}),
+      ...(datos.forma ? { forma_pago: datos.forma } : {}),
       partida_id: "",
     };
     const f = (campo, valor, de, aviso) => filas.push({ campo, valor, de, aviso });
@@ -713,7 +757,12 @@ function CrearDesdeCarpetaModal({ unidad, carpeta, ruta, transacciones, proveedo
     f("Concepto", seed.concepto_detallado, esConcepto ? "carpeta" : "PDF", "");
     f("Importe (total)", datos.total != null ? fmtMonto({ importe: datos.total, moneda: seed.moneda }) : "", "PDF", "");
     f("Subtotal / IVA / Ret.", [datos.subtotal, datos.iva, datos.ret_isr, datos.ret_iva].map((v) => (v == null ? "—" : Number(v).toLocaleString("es-MX", { minimumFractionDigits: 2 }))).join(" / "), "PDF", "");
-    if (datos.tipo === "aspel") {
+    if (datos.tipo === "factura") {
+      f("Folio factura", seed.folio_factura, datos.como, "");
+      f("UUID", datos.uuid || "", datos.como, "");
+      f("RFC emisor", datos.rfc || "", datos.como, "");
+      f("Folio compra SAE", "", "", "La factura no lo trae: captúralo en el formulario si hay compra.");
+    } else if (datos.tipo === "aspel") {
       f("Folio compra SAE", seed.folio_compra_sae, "PDF", "");
       f("Folio factura", seed.folio_factura, "PDF (referencia proveedor)", "");
     } else {
@@ -760,7 +809,7 @@ function CrearDesdeCarpetaModal({ unidad, carpeta, ruta, transacciones, proveedo
         </div>
         <div style={{ overflowY: "auto", padding: "12px 18px", flex: 1 }}>
           {!datos && <>
-            <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 6 }}>1. Elige el documento: compra de Aspel o Solicitud de pago (PDF)</div>
+            <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 6 }}>1. Elige el documento: compra de Aspel, Solicitud de pago o factura (PDF o XML)</div>
             {archivos === null && <div style={{ fontSize: 13, color: T.textFaint }}>Leyendo la carpeta…</div>}
             {archivos && !archivos.length && <div style={{ fontSize: 13, color: T.textFaint }}>No hay PDF en esta carpeta.</div>}
             {(archivos || []).map((a) => (
@@ -778,7 +827,7 @@ function CrearDesdeCarpetaModal({ unidad, carpeta, ruta, transacciones, proveedo
               <Button onClick={leerDeDrive} disabled={!elegido || !!leyendo}>{leyendo || "Leer PDF elegido"}</Button>
               <Button variant="ghost" onClick={() => inputRef.current?.click()} disabled={!!leyendo}>Elegir PDF de mi computadora</Button>
               <span style={{ fontSize: 12, color: T.textFaint }}>…o arrastra el PDF a esta ventana.</span>
-              <input ref={inputRef} type="file" accept="application/pdf,.pdf" style={{ display: "none" }} onChange={(e) => leerLocal(e.target.files?.[0])} />
+              <input ref={inputRef} type="file" accept="application/pdf,.pdf,.xml,text/xml,application/xml" style={{ display: "none" }} onChange={(e) => leerLocal(e.target.files?.[0])} />
             </div>
           </>}
           {error && <div style={{ fontSize: 13, color: T.red, marginTop: 10, lineHeight: 1.5 }}>{error}</div>}
@@ -868,6 +917,8 @@ function leerCfdiTexto(xml) {
       metodo: at(comp, "MetodoPago"), forma: at(comp, "FormaPago"),
       rfc: at(emisor, "Rfc").toUpperCase(), nombre: at(emisor, "Nombre"),
       uuid: at(tag("TimbreFiscalDigital")[0], "UUID").toUpperCase(),
+      fecha: at(comp, "Fecha").slice(0, 10),
+      conceptos: tag("Concepto").map((c) => at(c, "Descripcion")).filter(Boolean),
     };
   } catch { return null; }
 }

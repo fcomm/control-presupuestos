@@ -161,6 +161,9 @@ def pendientes():
                         "estado": "in.(en_transito,error)",
                         "intentos": f"lt.{MAX_INTENTOS}",
                         "storage_path": "not.is.null",
+                        # v3.113.0: los archivos de las transacciones (salvo el REG) ya no van al
+                        # expediente: la app los sube a la carpeta del día de pago.
+                        "or": "(entidad.neq.transaccion,categoria.eq.reg)",
                         "order": "subido_en.asc"})
 
 

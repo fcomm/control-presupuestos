@@ -403,8 +403,10 @@ const uid = () => {
 // MINOR = feature nueva, PATCH = fix/ajuste menor. Se muestra en el header de
 // la app y debe ir en el nombre del archivo que se comparte (App-v1.5.0.jsx).
 // ----------------------------------------------------------------------
-const APP_VERSION = "3.112.0";
+const APP_VERSION = "3.114.0";
 const CHANGELOG = [
+  { v: "3.114.0", desc: "Crear transacción desde la carpeta: también se puede leer una factura. El XML del CFDI se lee exacto; si se elige el PDF de la factura se usa su XML de la carpeta (mismo nombre) y, si no hay, el PDF se lee con IA. Precarga proveedor (RFC, o el número SAE de la carpeta), importe y desglose, moneda, folio y UUID, método y forma de pago." },
+  { v: "3.113.0", desc: "Drive: el expediente deja de ser el paso intermedio de las transacciones. Lo que se adjunta espera en Supabase y, en cuanto la transacción tiene carpeta del día, se sube directo a ella (queda como archivo de la carpeta) y se borra de Supabase. Si la transacción cambia de carpeta, sus archivos se mueven en lugar de copiarse. El REG sigue en su expediente y las SMI no cambian." },
   { v: "3.112.0", desc: "Crear del día: vuelve a revisar las subcarpetas del proveedor, pero cada carpeta por separado: una compra solo usa la factura y los archivos de su propia carpeta (raíz o subcarpeta) y la transacción se liga a esa carpeta. Así una carpeta de proveedor con subcarpetas PA062248 y PA062249 da dos transacciones, y las subcarpetas SOPORTE… no se mezclan con la compra de la raíz." },
   { v: "3.111.0", desc: "Crear del día: las órdenes de compra (PDF que empiezan con PO) ya no se toman; el folio de compra SAE se toma del nombre del archivo de la compra (PQ008489.pdf → PQ008489) y se muestra en la revisión." },
   { v: "3.110.0", desc: "Crear del día: solo se revisa la carpeta raíz de cada proveedor (las subcarpetas de soportes por factura se ignoran). Si en la raíz hay una sola compra y sus facturas (XML) suman el total, se crea una transacción por factura aunque la compra cite solo una referencia." },
@@ -22059,7 +22061,19 @@ async function subirAdjunto({ archivo, entidad, entidadId, categoria, unidad, ca
     await supabase.storage.from(BUCKET_ADJUNTOS).remove([ruta]);
     throw ins.error;
   }
+  /* v3.113.0: lo de una transacción ya no pasa por el expediente: si la transacción tiene carpeta
+     del día, sube ahí en cuanto termina de adjuntarse (y se borra del búfer); si no, espera en
+     Supabase hasta que la tenga. El REG sigue yendo a su expediente. */
+  if (entidad === "transaccion" && categoria !== "reg") programarSubidaDrive(entidadId);
   return id;
+}
+const subidasDrive = new Map();
+function programarSubidaDrive(txId) {
+  clearTimeout(subidasDrive.get(txId));
+  subidasDrive.set(txId, setTimeout(() => {
+    subidasDrive.delete(txId);
+    invocarDrive({ accion: "subir_pendientes", transaccion_id: txId }).catch(() => { /* se reintenta al sincronizar */ });
+  }, 1500));
 }
 
 /* Borra el objeto del búfer y su fila. Si el archivo ya está en Drive no hay

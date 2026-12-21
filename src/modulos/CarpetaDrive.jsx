@@ -905,18 +905,22 @@ export function CrearDelDiaModal({ unidad, transacciones = [], proveedores = [],
         supabase.from("proyectos").select("nombre, centro_costo").eq("unidad", unidad),
       ]);
       const zonas = z.data || [], proyectos = p.data || [];
-      /* Archivos de la carpeta del proveedor (la "raíz" de la transacción). v3.110.0: las subcarpetas
-         (p. ej. "SOPORTE F-22C42") son soportes de cada factura y no se revisan. */
+      /* v3.112.0: se revisa la carpeta del proveedor y sus subcarpetas (un nivel), pero cada una por
+         separado: una compra solo usa los archivos de su propia carpeta. Así, en "03407-LEOPOLDO…" la
+         compra de la raíz no toma nada de "SOPORTE F-22C42", y en "12003-INFORMATICA…" cada subcarpeta
+         (PA062248, PA062249) es su propia transacción. */
       const lotes = [];
       for (const [i, e] of entradas.entries()) {
         if (!vivo.current) return;
         setAvance(`Revisando carpetas (${i + 1} de ${entradas.length}): ${e.proveedor.nombre}`);
         const listas = [{ carpeta: null, r: await invocarDrive({ accion: "listar", unidad, carpeta: e.proveedor.id }) }];
+        for (const sc of e.subcarpetas || []) listas.push({ carpeta: sc, r: await invocarDrive({ accion: "listar", unidad, carpeta: sc.id }) });
         const archivos = listas.flatMap(({ carpeta, r }) => (r.items || []).filter((x) => !x.carpeta).map((x) => ({ ...x, sub: carpeta })));
         lotes.push({ e, archivos });
       }
       // Compras: PDF que empiezan con P.
-      const tareas = lotes.flatMap(({ e, archivos }) => archivos.filter((f) => esCompraP(f.nombre)).map((f) => ({ e, archivos, f })));
+      const tareas = lotes.flatMap(({ e, archivos }) => archivos.filter((f) => esCompraP(f.nombre))
+        .map((f) => ({ e, archivos: archivos.filter((x) => (x.sub?.id || "") === (f.sub?.id || "")), f })));
       const sinCompra = lotes.filter(({ archivos }) => !archivos.some((f) => esCompraP(f.nombre)));
       const xmlCache = new Map();
       const leerXml = async (f) => {
@@ -960,7 +964,7 @@ export function CrearDelDiaModal({ unidad, transacciones = [], proveedores = [],
 
         // Facturas: XML de ingreso del mismo lugar.
         const mismas = archivos.filter((x) => (x.sub?.id || "") === (f.sub?.id || ""));
-        const candidatosXml = (mismas.some(esXml) ? mismas : archivos).filter(esXml);
+        const candidatosXml = mismas.filter(esXml);
         const xmls = [];
         for (const x of candidatosXml) { const c = await leerXml(x); if (c && c.tipo !== "P") xmls.push({ x, c }); }
         const casaRef = (ref) => { const r = baseNombre(ref); return r.length >= 2 ? xmls.find(({ c }) => { const fo = baseNombre(c.folio); return fo && (fo === r || fo.endsWith(r) || r.endsWith(fo)); }) : null; };
@@ -999,7 +1003,8 @@ export function CrearDelDiaModal({ unidad, transacciones = [], proveedores = [],
         const zonasReg = l.region ? zonas.filter((zz) => normTxt(zz.grupo) === normTxt(l.region)) : [];
         const zona = zonasReg.find((zz) => normTxt(zz.nombre) === normTxt(l.region)) || (zonasReg.length === 1 ? zonasReg[0] : null);
         const proyecto = datos.centro_costo ? proyectos.find((pp) => String(pp.centro_costo || "").toUpperCase() === datos.centro_costo) : null;
-        const esConcepto = f.sub && !RE_AUX.test(String(f.sub.nombre || "").trim());
+        const nomSub = String(f.sub?.nombre || "").trim();
+        const esConcepto = !!f.sub && !RE_AUX.test(nomSub) && !/^SOPORTE\b/i.test(nomSub) && !/^[A-Z]{1,3}\d{4,}$/i.test(nomSub);
         const moneda = datos.moneda === "USD" ? "USD" : "MXP";
 
         partes.forEach((p, k) => {
@@ -1065,7 +1070,7 @@ export function CrearDelDiaModal({ unidad, transacciones = [], proveedores = [],
     if (!lista.length) return;
     setCreando(true); setError("");
     try {
-      const res = await onCrearVarias(lista.map((x) => ({ clave: x.clave, seed: x.seed, carpetaId: x.e.proveedor.id, adjuntos: x.adjuntos })),
+      const res = await onCrearVarias(lista.map((x) => ({ clave: x.clave, seed: x.seed, carpetaId: x.f?.sub?.id || x.e.proveedor.id, adjuntos: x.adjuntos })),
         (n, total) => setAvance(`Creando ${n} de ${total}…`));
       setResultado(res);
       const ok = new Set(res.filter((r) => r.ok).map((r) => r.clave));

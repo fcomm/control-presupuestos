@@ -403,8 +403,9 @@ const uid = () => {
 // MINOR = feature nueva, PATCH = fix/ajuste menor. Se muestra en el header de
 // la app y debe ir en el nombre del archivo que se comparte (App-v1.5.0.jsx).
 // ----------------------------------------------------------------------
-const APP_VERSION = "3.111.0";
+const APP_VERSION = "3.112.0";
 const CHANGELOG = [
+  { v: "3.112.0", desc: "Crear del día: vuelve a revisar las subcarpetas del proveedor, pero cada carpeta por separado: una compra solo usa la factura y los archivos de su propia carpeta (raíz o subcarpeta) y la transacción se liga a esa carpeta. Así una carpeta de proveedor con subcarpetas PA062248 y PA062249 da dos transacciones, y las subcarpetas SOPORTE… no se mezclan con la compra de la raíz." },
   { v: "3.111.0", desc: "Crear del día: las órdenes de compra (PDF que empiezan con PO) ya no se toman; el folio de compra SAE se toma del nombre del archivo de la compra (PQ008489.pdf → PQ008489) y se muestra en la revisión." },
   { v: "3.110.0", desc: "Crear del día: solo se revisa la carpeta raíz de cada proveedor (las subcarpetas de soportes por factura se ignoran). Si en la raíz hay una sola compra y sus facturas (XML) suman el total, se crea una transacción por factura aunque la compra cite solo una referencia." },
   { v: "3.109.0", desc: "Crear del día: lee los formatos de CTM — RECEPCIÓN (PQ, la compra que se paga; el número va bajo “Numero :”) y ORDEN DE COMPRA (PO, se adjunta como soporte a su recepción). Una recepción con varias facturas se parte en una transacción por factura. Retenciones con signo negativo y cuenta bancaria (no CLABE) se leen bien. Corrige que la retención de ISR calculada por renglón se perdiera cuando el PDF no traía el renglón de total." },

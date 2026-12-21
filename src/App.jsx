@@ -403,8 +403,9 @@ const uid = () => {
 // MINOR = feature nueva, PATCH = fix/ajuste menor. Se muestra en el header de
 // la app y debe ir en el nombre del archivo que se comparte (App-v1.5.0.jsx).
 // ----------------------------------------------------------------------
-const APP_VERSION = "3.105.0";
+const APP_VERSION = "3.106.0";
 const CHANGELOG = [
+  { v: "3.106.0", desc: "Corrige el error de pantalla “Minified React error #300” en Transacciones, Reporte de pagos y Reporte para Dirección: la paginación se declaraba después de un return anticipado y al cambiar de compañía (o quedar sin datos) React perdía la cuenta de sus hooks." },
   { v: "3.105.0", desc: "Drive: se reconoce la carpeta del proveedor aunque tenga la fecha antepuesta (“101226 00351 LUIS BORIOLI”); antes se tomaba la fecha como código SAE y se creaba otra carpeta. Aplica al crear la carpeta de la transacción, a Escanear y ligar y al Reconocer archivos." },
   { v: "3.104.0", desc: "Vehículos: texto predictivo en el diálogo del vehículo (fabricante, modelo según el fabricante, subtipo, edo. de placas, tipo de carga, uso, adaptaciones y actividad) con los valores que ya existen en la base." },
   { v: "3.103.0", desc: "Vehículos: un solo listado con la renovación de seguro 2027 por unidad (Renovar / No renovar / Sin definir) — columna editable en Flotilla, filtro, Agrupar por, formulario y Excel." },
@@ -15889,14 +15890,16 @@ function TransaccionesTab({ unidad, unidades, partidas, partidasApi, transaccion
     }
   };
 
-  if (!partidasUnidad.length) {
-    return <EmptyState title="Primero crea partidas" body={`Registra al menos una partida de ${unidad} en la pestaña Partidas antes de capturar transacciones reales.`} />;
-  }
-
+  /* v3.106.0: los hooks van antes del return anticipado; si no, al cambiar de compañía o al
+     cargar los datos React truena con el error #300/#310 (distinto número de hooks). */
   const pagTrans = usePaginacion("transacciones", transPrimerNivel,
     { agrupado: grouped, reinicio: [unidad, filtros, sort, groupBys] });
   const pagSV = usePaginacion("transacciones-sin-vincular", sinVincularFiltrado,
     { agrupado: groupedSV, reinicio: [unidad, filtrosSV, groupBysSV] });
+
+  if (!partidasUnidad.length) {
+    return <EmptyState title="Primero crea partidas" body={`Registra al menos una partida de ${unidad} en la pestaña Partidas antes de capturar transacciones reales.`} />;
+  }
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 20 }}>
       <div style={{ display: "flex", background: T.panel, border: `1px solid ${T.border}`, borderRadius: 8, padding: 3, alignSelf: "flex-start" }}>
@@ -18039,6 +18042,12 @@ function ReportePagosTab({ unidad, partidas, transacciones, transaccionesApi, pr
   const sinProveedorVinculado = filas.filter((f) => !f._vinculadoProveedor && f.proveedor).length;
   const sinCuentaVinculada = filas.filter((f) => f._vinculadoProveedor && !f._vinculadoCuenta).length;
 
+  /* Solo para la pantalla: el envío y las exportaciones siguen tomando todas.
+     v3.106.0: el hook va antes del return anticipado (error #300 al quedar sin transacciones). */
+  const nConFaltantes = filasOrdenadas.filter((f) => f._faltan.length).length;
+  const filasPantallaRP = soloFaltantes ? filasOrdenadas.filter((f) => f._faltan.length) : filasOrdenadas;
+  const pagRP = usePaginacion("reporte-pagos", filasPantallaRP, { reinicio: [unidad, buscar, fechaPago, sort, soloFaltantes] });
+
   if (!transUnidad.length) {
     return (
       <EmptyState
@@ -18049,11 +18058,6 @@ function ReportePagosTab({ unidad, partidas, transacciones, transaccionesApi, pr
   }
 
   const hayAvisos = sinProveedorVinculado > 0 || sinCuentaVinculada > 0;
-
-  /* Solo para la pantalla: el envío y las exportaciones siguen tomando todas. */
-  const nConFaltantes = filasOrdenadas.filter((f) => f._faltan.length).length;
-  const filasPantallaRP = soloFaltantes ? filasOrdenadas.filter((f) => f._faltan.length) : filasOrdenadas;
-  const pagRP = usePaginacion("reporte-pagos", filasPantallaRP, { reinicio: [unidad, buscar, fechaPago, sort, soloFaltantes] });
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 20, paddingBottom: hayAvisos ? 70 : 0 }}>
       {filasOrdenadas.some((f) => f._borrador) && (
@@ -18510,16 +18514,16 @@ function ReportePagosDireccionTab({ unidad, partidas, transacciones, transaccion
   const totalMXN = filasOrdenadas.filter((f) => f.moneda === "MXP").reduce((s, f) => s + f.importe, 0);
   const totalUSD = filasOrdenadas.filter((f) => f.moneda === "USD").reduce((s, f) => s + f.importe, 0);
 
+  const pagRD = usePaginacion("reporte-pagos-direccion", filasOrdenadas, { reinicio: [unidad, buscar, fechaDesde, fechaHasta, sort] });
+
   if (!transUnidad.length) {
     return (
       <EmptyState
-        title="Sin transacciones para reportar"
+        title="Sin transacciones registradas para reportar"
         body={`Todavía no hay transacciones registradas para ${unidad}. Captúralas o impórtalas desde la pestaña Transacciones.`}
       />
     );
   }
-
-  const pagRD = usePaginacion("reporte-pagos-direccion", filasOrdenadas, { reinicio: [unidad, buscar, fechaDesde, fechaHasta, sort] });
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 20 }}>
       {borradoresFuera.length > 0 && (

@@ -902,13 +902,13 @@ export function CrearDelDiaModal({ unidad, transacciones = [], proveedores = [],
         supabase.from("proyectos").select("nombre, centro_costo").eq("unidad", unidad),
       ]);
       const zonas = z.data || [], proyectos = p.data || [];
-      // Archivos de cada carpeta de proveedor (y de sus subcarpetas de un nivel).
+      /* Archivos de la carpeta del proveedor (la "raíz" de la transacción). v3.110.0: las subcarpetas
+         (p. ej. "SOPORTE F-22C42") son soportes de cada factura y no se revisan. */
       const lotes = [];
       for (const [i, e] of entradas.entries()) {
         if (!vivo.current) return;
         setAvance(`Revisando carpetas (${i + 1} de ${entradas.length}): ${e.proveedor.nombre}`);
         const listas = [{ carpeta: null, r: await invocarDrive({ accion: "listar", unidad, carpeta: e.proveedor.id }) }];
-        for (const s of e.subcarpetas || []) listas.push({ carpeta: s, r: await invocarDrive({ accion: "listar", unidad, carpeta: s.id }) });
         const archivos = listas.flatMap(({ carpeta, r }) => (r.items || []).filter((x) => !x.carpeta).map((x) => ({ ...x, sub: carpeta })));
         lotes.push({ e, archivos });
       }
@@ -966,7 +966,11 @@ export function CrearDelDiaModal({ unidad, transacciones = [], proveedores = [],
           || archivos.find((x) => esPdf(x) && x.id !== f.id && fx.c.uuid && baseNombre(x.nombre).includes(fx.c.uuid.replace(/-/g, "")));
         let partes;   // [{ fac, importe, subtotal, iva, ret_isr, ret_iva }]
         const porRef = refs.length > 1 ? refs.map(casaRef) : [];
-        if (refs.length > 1 && porRef.every(Boolean) && new Set(porRef.map((x) => x.x.id)).size === refs.length) {
+        const sumaXml = r2c(xmls.reduce((s2, x) => s2 + x.c.total, 0));
+        if (comprasAqui === 1 && xmls.length > 1 && Math.abs(sumaXml - (datos.total || 0)) < 1) {
+          // Una sola compra en la carpeta y sus facturas suman el total: una transacción por factura.
+          partes = xmls.map((fx) => ({ fac: fx, importe: fx.c.total, subtotal: fx.c.subtotal, iva: fx.c.iva, ret_isr: fx.c.ret_isr || null, ret_iva: fx.c.ret_iva || null }));
+        } else if (refs.length > 1 && porRef.every(Boolean) && new Set(porRef.map((x) => x.x.id)).size === refs.length) {
           // Una recepción con varias facturas: una transacción por factura (como se capturan).
           partes = porRef.map((fx) => ({ fac: fx, importe: fx.c.total, subtotal: fx.c.subtotal, iva: fx.c.iva, ret_isr: fx.c.ret_isr || null, ret_iva: fx.c.ret_iva || null }));
           const suma = r2c(partes.reduce((s, p) => s + p.importe, 0));

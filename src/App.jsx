@@ -403,8 +403,9 @@ const uid = () => {
 // MINOR = feature nueva, PATCH = fix/ajuste menor. Se muestra en el header de
 // la app y debe ir en el nombre del archivo que se comparte (App-v1.5.0.jsx).
 // ----------------------------------------------------------------------
-const APP_VERSION = "3.109.0";
+const APP_VERSION = "3.110.0";
 const CHANGELOG = [
+  { v: "3.110.0", desc: "Crear del día: solo se revisa la carpeta raíz de cada proveedor (las subcarpetas de soportes por factura se ignoran). Si en la raíz hay una sola compra y sus facturas (XML) suman el total, se crea una transacción por factura aunque la compra cite solo una referencia." },
   { v: "3.109.0", desc: "Crear del día: lee los formatos de CTM — RECEPCIÓN (PQ, la compra que se paga; el número va bajo “Numero :”) y ORDEN DE COMPRA (PO, se adjunta como soporte a su recepción). Una recepción con varias facturas se parte en una transacción por factura. Retenciones con signo negativo y cuenta bancaria (no CLABE) se leen bien. Corrige que la retención de ISR calculada por renglón se perdiera cuando el PDF no traía el renglón de total." },
   { v: "3.108.0", desc: "Transacciones › Carpetas en Drive › “📥 Crear del día”: escanea las carpetas de proveedor de un día (por omisión mañana), lee la compra de Aspel (PDF que empieza con P) y su factura (XML), propone una transacción por compra con proveedor, cuenta, concepto, importe y desglose, zona, proyecto y folios, marca las que ya existen o parecen duplicadas, y crea las elegidas como borradores ligados a su carpeta con la compra y la factura registradas como adjuntos." },
   { v: "3.107.0", desc: "Transacciones: marcar una compra PPD solo arrastra las parcialidades que se ven con los filtros actuales (antes también las pagadas u ocultas: 8 marcadas en pantalla contaban 24). La barra de selección desglosa sueltas, compras PPD y parcialidades." },

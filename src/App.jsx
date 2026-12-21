@@ -403,8 +403,10 @@ const uid = () => {
 // MINOR = feature nueva, PATCH = fix/ajuste menor. Se muestra en el header de
 // la app y debe ir en el nombre del archivo que se comparte (App-v1.5.0.jsx).
 // ----------------------------------------------------------------------
-const APP_VERSION = "3.107.0";
+const APP_VERSION = "3.109.0";
 const CHANGELOG = [
+  { v: "3.109.0", desc: "Crear del día: lee los formatos de CTM — RECEPCIÓN (PQ, la compra que se paga; el número va bajo “Numero :”) y ORDEN DE COMPRA (PO, se adjunta como soporte a su recepción). Una recepción con varias facturas se parte en una transacción por factura. Retenciones con signo negativo y cuenta bancaria (no CLABE) se leen bien. Corrige que la retención de ISR calculada por renglón se perdiera cuando el PDF no traía el renglón de total." },
+  { v: "3.108.0", desc: "Transacciones › Carpetas en Drive › “📥 Crear del día”: escanea las carpetas de proveedor de un día (por omisión mañana), lee la compra de Aspel (PDF que empieza con P) y su factura (XML), propone una transacción por compra con proveedor, cuenta, concepto, importe y desglose, zona, proyecto y folios, marca las que ya existen o parecen duplicadas, y crea las elegidas como borradores ligados a su carpeta con la compra y la factura registradas como adjuntos." },
   { v: "3.107.0", desc: "Transacciones: marcar una compra PPD solo arrastra las parcialidades que se ven con los filtros actuales (antes también las pagadas u ocultas: 8 marcadas en pantalla contaban 24). La barra de selección desglosa sueltas, compras PPD y parcialidades." },
   { v: "3.106.0", desc: "Corrige el error de pantalla “Minified React error #300” en Transacciones, Reporte de pagos y Reporte para Dirección: la paginación se declaraba después de un return anticipado y al cambiar de compañía (o quedar sin datos) React perdía la cuenta de sus hooks." },
   { v: "3.105.0", desc: "Drive: se reconoce la carpeta del proveedor aunque tenga la fecha antepuesta (“101226 00351 LUIS BORIOLI”); antes se tomaba la fecha como código SAE y se creaba otra carpeta. Aplica al crear la carpeta de la transacción, a Escanear y ligar y al Reconocer archivos." },
@@ -15346,6 +15348,43 @@ function TransaccionesTab({ unidad, unidades, partidas, partidasApi, transaccion
     setNotaPrivada("");
     setModalOpen(true);
   };
+  /* v3.108.0: crea varias transacciones (borradores) desde las carpetas de un día: cada una se
+     liga a su carpeta y registra como adjuntos la compra y la factura que ya están ahí. */
+  const crearVariasDesdeCarpetas = async (items, alAvanzar) => {
+    const res = new Array(items.length);
+    let hechas = 0, i = 0;
+    const una = async (it) => {
+      try {
+        const rest = camposEditablesTransaccion({ ...blank, ...it.seed });
+        rest.partida_id = it.seed.partida_id || null;
+        rest.proveedor_id = rest.proveedor_id || null;
+        rest.cuenta_id = rest.cuenta_id || null;
+        rest.contrato_id = rest.contrato_id || null;
+        rest.fecha_pago = null; rest.tipo_cambio = null;
+        rest.importe = Number(rest.importe) || 0;
+        const creada = await insertTransaccionBorrador(transaccionesApi, rest);
+        let aviso = "";
+        try {
+          await invocarDrive({ accion: "ligar", transaccion_id: creada.id, carpeta: it.carpetaId, copiar: false });
+          for (const a of it.adjuntos || []) {
+            const { error } = await supabase.from("adjuntos").insert({
+              id: crypto.randomUUID(), entidad: "transaccion", entidad_id: creada.id, categoria: a.cat, nombre: a.f.nombre, mime: a.f.mime || null,
+              tamano: a.f.tamano || null, drive_file_id: a.f.id, drive_link: a.f.url || null, estado: "en_drive",
+              vinculado_drive: true, verificado_en: new Date().toISOString(),
+            });
+            if (error) throw new Error(`${a.f.nombre}: ${error.message}`);
+          }
+        } catch (e) { aviso = `${rest.proveedor || ""} ${money(rest.importe, rest.moneda)}: se creó, pero ${e.message || e}`; }
+        return { clave: it.clave, ok: true, id: creada.id, aviso };
+      } catch (e) {
+        return { clave: it.clave, ok: false, error: `${it.seed.proveedor || ""} ${it.seed.folio_compra_sae || ""}: ${e.message || e}` };
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(3, items.length) }, async () => {
+      while (i < items.length) { const k = i++; res[k] = await una(items[k]); alAvanzar?.(++hechas, items.length); }
+    }));
+    return res;
+  };
   /* Consume el dato precargado que llega desde "Crear transacción" en la
      fila de una partida. Mismos resets que openNew, solo que el form parte
      de blank + lo que la partida ya traía (proyecto, zona, categoría,
@@ -16466,7 +16505,7 @@ function TransaccionesTab({ unidad, unidades, partidas, partidasApi, transaccion
             {seccionIo === "envios-sem" && <EnviosRevisionesPanel unidad={unidad} vista="semanal" />}
             {seccionIo === "envios-dia" && <EnviosRevisionesPanel unidad={unidad} vista="diario" gruposZona={gruposZona} />}
             {seccionIo === "drive" && (
-              <EscaneoDrivePanel unidad={unidad} transacciones={transUnidad} proveedores={proveedoresApi.rows} gruposZona={gruposZona} onCrearTransaccion={crearDesdeCarpeta} />
+              <EscaneoDrivePanel unidad={unidad} transacciones={transUnidad} proveedores={proveedoresApi.rows} gruposZona={gruposZona} onCrearTransaccion={crearDesdeCarpeta} onCrearVarias={crearVariasDesdeCarpetas} />
             )}
             <SeccionIoLazy id="masiva" actual={seccionIo} visitadas={ioVisitadas}>
               <ImportarTransaccionesPanel partidas={partidas} proveedores={proveedoresApi.rows} cuentas={cuentasApi.rows} transaccionesApi={transaccionesApi} />

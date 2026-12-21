@@ -498,7 +498,14 @@ function parseCompraAspel(items) {
   if (!esCompra) return { ok: false, error: "Este PDF no parece una compra de Aspel SAE (no trae \"Emisión de compras\")." };
 
   const r = { ok: true, avisos: [] };
-  r.folio_compra = buscar(/N[uú]mero\s*:\s+([A-Z]{0,3}\d{3,})/i)?.[1] || null;
+  /* v3.108.0: CTM imprime dos formatos: RECEPCIÓN (PQ…, la compra que se paga) y ORDEN DE COMPRA (PO…).
+     En la recepción el número va en el renglón siguiente a "Numero :". */
+  r.tipo_doc = /ORDEN\s+DE\s+COMPRA/i.test(lineas.slice(0, 3).join(" ")) && !/RECEPCI[OÓ]N/i.test(lineas.slice(0, 3).join(" ")) ? "orden" : "recepcion";
+  r.folio_compra = buscar(/N[uú]mero\s*:\s+([A-Z]{0,3}\d{3,})/i)?.[1]
+    || (() => { const i = lineas.findIndex((l) => /N[uú]mero\s*:\s*$/i.test(l)); return i >= 0 ? ((lineas[i + 1] || "").match(/^([A-Z]{1,3}\d{4,})\b/) || [])[1] : null; })()
+    || (r.tipo_doc === "orden" ? buscar(/\b(PO\d{5,})\b/)?.[1] : null)
+    || null;
+  r.orden_compra = r.tipo_doc === "recepcion" ? buscar(/Orden\s*de\s*Compra\s*:\s+(PO\d{4,})/i)?.[1] || null : r.folio_compra;
   r.fecha_recepcion = fecha(buscar(/Fecha\s*Recepci[oó]n\s*:\s+(\d{2}\/\d{2}\/\d{4})/i)?.[1]);
   const mSae = texto.match(/PROVEEDOR\s*:\s*\(\s*(\d{1,6})\s*\)/i);
   r.sae = mSae ? String(Number(mSae[1])) : null;
@@ -510,10 +517,13 @@ function parseCompraAspel(items) {
   r.fecha_pago = fecha(buscar(/FECHA\s*PAGO\s*:\s+(\d{2}\/\d{2}\/\d{4})/i)?.[1]);
   r.tipo_cambio = num(buscar(/TIPO\s*DE\s*CAMBIO\s*:\s+([\d.,]+)/i)?.[1]);
   r.rfc = buscar(/R\.?F\.?C\.?\s*:\s*([A-ZÑ&]{3,4}\d{6}[A-Z0-9]{3})\b/)?.[1] || null;
-  r.banco = (buscar(/BANCO\s*NAC\s*:\s+([^\s].*?)(?:\s{2,}|$)/i)?.[1] || "").trim() || null;
+  r.banco = (buscar(/BANCO\s*NAC\s*:\s+([^\s].*?)(?:\s{2,}|$)/i)?.[1] || buscar(/\bBANCO\s*:\s+([A-Z][^\s].*?)(?:\s{2,}|$)/i)?.[1] || "").trim() || null;
+  r.cuenta_bancaria = buscar(/CTA\.?\s*BANCARIA\s*:\s*(\d{6,})/i)?.[1] || null;
   r.clabe = (texto.match(/CLABE\s*INT\s*:\s*(\d{18})/i) || texto.replace(/ {2,}/g, " ").match(/CLABE\s*INT\s*:\s*(\d{18})/i) || [])[1] || null;
   r.cuenta_contable = buscar(/CUENTA\s*CONTABLE\s*:\s*([\d-]+)/i)?.[1] || null;
-  r.referencia = (buscar(/REFERENCIA\s*PROVEEDOR\s*:\s+(\S+)/i)?.[1] || "").trim() || null;
+  r.referencia = (buscar(/REFERENCIA\s*PROVEEDOR\s*:\s+(\S+)/i)?.[1] || "").trim().replace(/,+$/, "") || null;
+  // Una recepción puede juntar varias facturas: "42125,42147,42178".
+  r.referencias = [...new Set(String(r.referencia || "").split(/[,;/]+/).map((x) => x.trim()).filter(Boolean))];
 
   // Partidas: renglones que terminan en 6 números (O.Imp, R.ISR, R.IVA, IVA %, C. unitario, importe).
   const RE_REN = /^(?:(\d[\d.,]*)\s+)?(?:PROYECTO:\s+)?(\S+)\s+(.*?)\s+(\S+)\s+(-?[\d,]+\.\d+)\s+(-?[\d,]+\.\d+)\s+(-?[\d,]+\.\d+)\s+(-?[\d,]+\.\d+)\s+(-?[\d,]+\.\d+)\s+(-?[\d,]+\.\d+)$/;
@@ -530,19 +540,31 @@ function parseCompraAspel(items) {
       ret_isr_pct: num(m[6]), ret_iva_pct: num(m[7]), iva_pct: num(m[8]), unitario: num(m[9]), importe: num(m[10]),
     });
   }
+  // Orden de compra: PART. CANTIDAD No.PARTE DESCRIPCIÓN UNIDAD COSTO SUBTOTAL
+  if (r.tipo_doc === "orden") {
+    const RE_PO = /^(\d+)\s+([\d.,]+)\s+(?:Funci[oó]n desconocida:\s+)?(.*?)\s+(\S+)\s+([\d,]+\.\d+)\s+([\d,]+\.\d+)$/;
+    for (const l0 of lineas) {
+      const m = l0.replace(/\s{2,}/g, " ").match(RE_PO);
+      if (m) r.renglones.push({ proyecto: false, clave: "", descripcion: m[3].trim(), unidad: m[4], ret_isr_pct: 0, ret_iva_pct: 0, iva_pct: 16, unitario: num(m[5]), importe: num(m[6]) });
+    }
+  }
+  /* Las retenciones vienen con signo negativo ("-1.25", "Ret Iva -699.30"): se toman en positivo. */
+  r.renglones.forEach((x) => { x.ret_isr_pct = Math.abs(x.ret_isr_pct || 0); x.ret_iva_pct = Math.abs(x.ret_iva_pct || 0); });
   const conImporte = r.renglones.filter((x) => (x.importe || 0) !== 0);
   const cc = r.renglones.find((x) => /^CC-?\d+/i.test(x.clave));
   r.centro_costo = cc ? cc.clave.toUpperCase() : null;
   r.centro_costo_nombre = cc ? cc.descripcion : null;
   r.concepto = [...new Set(conImporte.map((x) => x.descripcion).filter(Boolean))].join(" / ") || null;
 
-  const tot = (re) => num(buscar(re)?.[1]);
-  r.subtotal = tot(/^Subtotal\s+(-?[\d,]+\.\d+)/i);
-  r.iva = tot(/^I\.?V\.?A\.?\s+(-?[\d,]+\.\d+)/i);
-  r.total = tot(/^Total\s+(-?[\d,]+\.\d+)/i);
+  const tot = (re) => { const m = buscar(re); return m ? num(m[1]) : null; };
+  r.subtotal = tot(/^Sub\s*total\s*:?\s+(-?[\d,]+\.\d+)/i);
+  r.iva = tot(/^I\.?V\.?A\.?\s*:?\s+(-?[\d,]+\.\d+)/i);
+  r.total = tot(/^Total\s*:?\s+(-?[\d,]+\.\d+)/i);
   const retTxt = (re) => tot(re);
   r.ret_isr = retTxt(/^Ret(?:enci[oó]n)?\.?\s*I\.?S\.?R\.?\s+(-?[\d,]+\.\d+)/i);
   r.ret_iva = retTxt(/^Ret(?:enci[oó]n)?\.?\s*I\.?V\.?A\.?\s+(-?[\d,]+\.\d+)/i);
+  if (r.ret_isr != null) r.ret_isr = Math.abs(r.ret_isr);
+  if (r.ret_iva != null) r.ret_iva = Math.abs(r.ret_iva);
   if (r.ret_isr == null) { const v = conImporte.reduce((s, x) => s + (x.importe || 0) * (x.ret_isr_pct || 0) / 100, 0); r.ret_isr = v ? Math.round(v * 100) / 100 : 0; }
   if (r.ret_iva == null) { const v = conImporte.reduce((s, x) => s + (x.importe || 0) * (x.ret_iva_pct || 0) / 100, 0); r.ret_iva = v ? Math.round(v * 100) / 100 : 0; }
   const letra = lineas.find((l) => /\d{2}\/100/.test(l)) || "";
@@ -798,6 +820,336 @@ function CrearDesdeCarpetaModal({ unidad, carpeta, ruta, transacciones, proveedo
           {datos && <span style={{ fontSize: 12, color: T.textFaint, flex: 1 }}>Se abre el formulario de Nueva transacción con estos datos; al guardarla, la carpeta queda ligada.</span>}
           <Button variant="ghost" onClick={alCerrar}>Cancelar</Button>
           {datos && <Button onClick={() => onCrear?.(seed, carpeta)}>Abrir formulario prellenado</Button>}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* ======================================================================
+   v3.108.0 — Crear las transacciones de un día a partir de sus carpetas.
+   Recorre la carpeta del día (por omisión, mañana): en cada carpeta de
+   proveedor busca la compra de Aspel (PDF que empieza con P) y la factura
+   (XML del CFDI y su PDF), lee los datos y propone una transacción por
+   compra. Nada se crea sin revisar: se crean como borradores ligados a su
+   carpeta, con la compra y la factura ya registradas como adjuntos.
+   ====================================================================== */
+const esCompraP = (n) => /^P.*\.pdf$/i.test(String(n || "").trim());
+const esXml = (f) => /\.xml$/i.test(f.nombre) || /xml/i.test(f.mime || "");
+const esPdf = (f) => /\.pdf$/i.test(f.nombre) || /pdf/i.test(f.mime || "");
+const baseNombre = (n) => String(n || "").replace(/\.(pdf|xml)$/i, "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+const fechaLocalISO = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+const mananaISO = () => { const d = new Date(); d.setDate(d.getDate() + 1); return fechaLocalISO(d); };
+const r2c = (v) => Math.round((Number(v) || 0) * 100) / 100;
+
+function leerCfdiTexto(xml) {
+  try {
+    const doc = new DOMParser().parseFromString(xml, "application/xml");
+    const tag = (n) => [...doc.getElementsByTagNameNS("*", n)];
+    const comp = tag("Comprobante")[0];
+    if (!comp) return null;
+    const at = (el, n) => (el ? el.getAttribute(n) || "" : "");
+    const emisor = tag("Emisor")[0];
+    return {
+      tipo: at(comp, "TipoDeComprobante").toUpperCase(),
+      folio: [at(comp, "Serie"), at(comp, "Folio")].filter(Boolean).join("-"),
+      total: Number(at(comp, "Total")) || 0,
+      subtotal: r2c((Number(at(comp, "SubTotal")) || 0) - (Number(at(comp, "Descuento")) || 0)),
+      ...(() => {
+        const imp = [...comp.children].find((c) => c.localName === "Impuestos");
+        if (!imp) return { iva: 0, ret_isr: 0, ret_iva: 0 };
+        const ret = (cl) => r2c([...imp.getElementsByTagNameNS("*", "Retencion")].filter((x) => at(x, "Impuesto") === cl).reduce((s2, x) => s2 + (Number(at(x, "Importe")) || 0), 0));
+        return { iva: Number(at(imp, "TotalImpuestosTrasladados")) || 0, ret_isr: ret("001"), ret_iva: ret("002") };
+      })(),
+      moneda: at(comp, "Moneda") || "MXN",
+      metodo: at(comp, "MetodoPago"), forma: at(comp, "FormaPago"),
+      rfc: at(emisor, "Rfc").toUpperCase(), nombre: at(emisor, "Nombre"),
+      uuid: at(tag("TimbreFiscalDigital")[0], "UUID").toUpperCase(),
+    };
+  } catch { return null; }
+}
+
+export function CrearDelDiaModal({ unidad, transacciones = [], proveedores = [], alCerrar, onCrearVarias }) {
+  const [fecha, setFecha] = useState(mananaISO());
+  const [avance, setAvance] = useState("");
+  const [error, setError] = useState("");
+  const [filas, setFilas] = useState(null);      // propuestas
+  const [marcadas, setMarcadas] = useState(new Set());
+  const [creando, setCreando] = useState(false);
+  const [resultado, setResultado] = useState(null);
+  const vivo = useRef(true);
+  useEffect(() => () => { vivo.current = false; }, []);
+
+  const normFolio = (x) => String(x || "").toUpperCase().replace(/\.PDF$/i, "").replace(/O/g, "0").replace(/[^A-Z0-9]/g, "");
+  const txU = transacciones.filter((t) => t.unidad_detectada === unidad && !t.cancelada_en);
+  const porFolio = new Map(txU.filter((t) => t.folio_compra_sae).map((t) => [normFolio(t.folio_compra_sae), t]));
+  const provsU = proveedores.filter((p) => p.unidad === unidad);
+  const saeDe = (p) => String(Number(String(p.id_sae || "").replace(/\D/g, "")) || "");
+  const rfcN = (s) => String(s || "").toUpperCase().replace(/[^A-Z0-9&Ñ]/g, "");
+
+  const escanear = async () => {
+    setError(""); setFilas(null); setResultado(null); setMarcadas(new Set());
+    try {
+      setAvance("Buscando la carpeta del día…");
+      const cd = await invocarDrive({ accion: "carpeta_dia", unidad, fecha });
+      if (!cd.carpeta) throw new Error(`No encontré la carpeta del ${fecha.split("-").reverse().join("/")} en Programaciones de Pago ${unidad}.`);
+      setAvance(`Leyendo ${cd.carpeta.nombre}…`);
+      const esc = await invocarDrive({ accion: "escanear_carpeta", unidad, carpeta: cd.carpeta.id });
+      const entradas = esc.entradas || [];
+      if (!entradas.length) throw new Error(`La carpeta ${cd.carpeta.nombre} no tiene carpetas de proveedor.`);
+      const [z, p] = await Promise.all([
+        supabase.from("zonas").select("nombre, grupo").eq("unidad", unidad),
+        supabase.from("proyectos").select("nombre, centro_costo").eq("unidad", unidad),
+      ]);
+      const zonas = z.data || [], proyectos = p.data || [];
+      // Archivos de cada carpeta de proveedor (y de sus subcarpetas de un nivel).
+      const lotes = [];
+      for (const [i, e] of entradas.entries()) {
+        if (!vivo.current) return;
+        setAvance(`Revisando carpetas (${i + 1} de ${entradas.length}): ${e.proveedor.nombre}`);
+        const listas = [{ carpeta: null, r: await invocarDrive({ accion: "listar", unidad, carpeta: e.proveedor.id }) }];
+        for (const s of e.subcarpetas || []) listas.push({ carpeta: s, r: await invocarDrive({ accion: "listar", unidad, carpeta: s.id }) });
+        const archivos = listas.flatMap(({ carpeta, r }) => (r.items || []).filter((x) => !x.carpeta).map((x) => ({ ...x, sub: carpeta })));
+        lotes.push({ e, archivos });
+      }
+      // Compras: PDF que empiezan con P.
+      const tareas = lotes.flatMap(({ e, archivos }) => archivos.filter((f) => esCompraP(f.nombre)).map((f) => ({ e, archivos, f })));
+      const sinCompra = lotes.filter(({ archivos }) => !archivos.some((f) => esCompraP(f.nombre)));
+      const xmlCache = new Map();
+      const leerXml = async (f) => {
+        if (!xmlCache.has(f.id)) {
+          xmlCache.set(f.id, invocarDrive({ accion: "descargar", unidad, archivo: f.id })
+            .then((d) => leerCfdiTexto(new TextDecoder().decode(b64aBytes(d.base64)))).catch(() => null));
+        }
+        return xmlCache.get(f.id);
+      };
+      // 1) Leer todas las compras (recepciones PQ y órdenes PO).
+      const leidas = [];
+      for (const [i, { e, archivos, f }] of tareas.entries()) {
+        if (!vivo.current) return;
+        setAvance(`Leyendo compras (${i + 1} de ${tareas.length}): ${f.nombre}`);
+        const base = { e, archivos, f, carpetaNombre: e.proveedor.nombre, region: e.region || "" };
+        try {
+          const d = await invocarDrive({ accion: "descargar", unidad, archivo: f.id });
+          const datos = await leerDocumentoPagoPdf(b64aBytes(d.base64));
+          leidas.push(datos.ok ? { ...base, datos } : { ...base, error: datos.error });
+        } catch (err) { leidas.push({ ...base, error: err.message || String(err) }); }
+      }
+      // 2) Una orden de compra (PO) cuya recepción (PQ) está en el día se adjunta a ella como soporte.
+      const poDe = new Map();
+      leidas.forEach((l) => { if (l.datos?.tipo_doc === "orden" && l.datos.folio_compra) poDe.set(normFolio(l.datos.folio_compra), l); });
+      const absorbidas = new Set();
+      leidas.forEach((l) => {
+        const oc = l.datos?.tipo_doc === "recepcion" && l.datos.orden_compra ? poDe.get(normFolio(l.datos.orden_compra)) : null;
+        if (oc) { l.orden = oc; absorbidas.add(oc); }
+      });
+      const fmt$ = (v) => Number(v || 0).toLocaleString("es-MX", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+      const out = [];
+      for (const l of leidas) {
+        if (absorbidas.has(l)) continue;
+        const { e, archivos, f, datos } = l;
+        const adjBase = [{ cat: "soporte", f }, ...(l.orden ? [{ cat: "soporte", f: l.orden.f }] : [])];
+        const filaBase = { clave: f.id, e, f, carpetaNombre: l.carpetaNombre, region: l.region, avisos: [], adjuntos: [...adjBase] };
+        if (l.error) { out.push({ ...filaBase, estado: "error", avisos: [l.error] }); continue; }
+        const folioN = normFolio(datos.folio_compra || f.nombre);
+        const previas = txU.filter((t) => t.folio_compra_sae && normFolio(t.folio_compra_sae) === folioN);
+
+        // Facturas: XML de ingreso del mismo lugar.
+        const mismas = archivos.filter((x) => (x.sub?.id || "") === (f.sub?.id || ""));
+        const candidatosXml = (mismas.some(esXml) ? mismas : archivos).filter(esXml);
+        const xmls = [];
+        for (const x of candidatosXml) { const c = await leerXml(x); if (c && c.tipo !== "P") xmls.push({ x, c }); }
+        const casaRef = (ref) => { const r = baseNombre(ref); return r.length >= 2 ? xmls.find(({ c }) => { const fo = baseNombre(c.folio); return fo && (fo === r || fo.endsWith(r) || r.endsWith(fo)); }) : null; };
+        const comprasAqui = archivos.filter((x) => esCompraP(x.nombre) && !/^PO/i.test(x.nombre)).length || 1;
+        const refs = datos.referencias || [];
+        const pdfDe = (fx) => archivos.find((x) => esPdf(x) && x.id !== f.id && baseNombre(x.nombre) === baseNombre(fx.x.nombre))
+          || archivos.find((x) => esPdf(x) && x.id !== f.id && fx.c.uuid && baseNombre(x.nombre).includes(fx.c.uuid.replace(/-/g, "")));
+        let partes;   // [{ fac, importe, subtotal, iva, ret_isr, ret_iva }]
+        const porRef = refs.length > 1 ? refs.map(casaRef) : [];
+        if (refs.length > 1 && porRef.every(Boolean) && new Set(porRef.map((x) => x.x.id)).size === refs.length) {
+          // Una recepción con varias facturas: una transacción por factura (como se capturan).
+          partes = porRef.map((fx) => ({ fac: fx, importe: fx.c.total, subtotal: fx.c.subtotal, iva: fx.c.iva, ret_isr: fx.c.ret_isr || null, ret_iva: fx.c.ret_iva || null }));
+          const suma = r2c(partes.reduce((s, p) => s + p.importe, 0));
+          if (Math.abs(suma - (datos.total || 0)) >= 1) partes.forEach((p) => { p.aviso = `Las ${refs.length} facturas suman ${fmt$(suma)} y la compra ${fmt$(datos.total)}.`; });
+        } else {
+          const fac = (refs.length === 1 ? casaRef(refs[0]) : null)
+            || xmls.find(({ c }) => Math.abs(c.total - (datos.total || 0)) < 1)
+            || (comprasAqui === 1 && xmls.length === 1 ? xmls[0] : null);
+          partes = [{ fac, importe: datos.total, subtotal: datos.subtotal, iva: datos.iva, ret_isr: datos.ret_isr || null, ret_iva: datos.ret_iva || null }];
+          if (refs.length > 1) partes[0].aviso = `La compra trae ${refs.length} facturas (${refs.join(", ")}) y no encontré el XML de todas: va como una sola transacción.`;
+          else if (!fac) partes[0].aviso = xmls.length ? "Hay XML en la carpeta, pero no supe cuál es la factura de esta compra." : "No encontré el XML de la factura.";
+          else if (datos.total && Math.abs(fac.c.total - datos.total) >= 1) partes[0].aviso = `La factura ${fac.c.folio || ""} es por ${fmt$(fac.c.total)} y la compra por ${fmt$(datos.total)}.`;
+        }
+
+        // Proveedor: SAE de la compra; si no, RFC (compra o factura); si no, SAE de la carpeta.
+        const rfc = rfcN(datos.rfc || partes[0].fac?.c.rfc);
+        const saeCarpeta = (sinFechaProv(e.proveedor.nombre).match(/(\d{1,6})/) || [])[1];
+        const prov = (datos.sae && provsU.find((p) => saeDe(p) === datos.sae))
+          || (rfc && provsU.find((p) => rfcN(p.rfc) === rfc))
+          || (saeCarpeta && provsU.find((p) => saeDe(p) === String(Number(saeCarpeta))))
+          || null;
+        const zonasReg = l.region ? zonas.filter((zz) => normTxt(zz.grupo) === normTxt(l.region)) : [];
+        const zona = zonasReg.find((zz) => normTxt(zz.nombre) === normTxt(l.region)) || (zonasReg.length === 1 ? zonasReg[0] : null);
+        const proyecto = datos.centro_costo ? proyectos.find((pp) => String(pp.centro_costo || "").toUpperCase() === datos.centro_costo) : null;
+        const esConcepto = f.sub && !RE_AUX.test(String(f.sub.nombre || "").trim());
+        const moneda = datos.moneda === "USD" ? "USD" : "MXP";
+
+        partes.forEach((p, k) => {
+          const fila = { ...filaBase, clave: partes.length > 1 ? `${f.id}¦${k}` : f.id, datos, prov, factura: p.fac?.c || null,
+            parte: partes.length > 1 ? `${k + 1} de ${partes.length}` : "", avisos: [], adjuntos: [...adjBase] };
+          if (p.fac) { fila.adjuntos.push({ cat: "xml", f: p.fac.x }); const pf = pdfDe(p.fac); if (pf) fila.adjuntos.push({ cat: "factura", f: pf }); }
+          if (p.aviso) fila.avisos.push(p.aviso);
+          if (datos.tipo_doc === "orden") fila.avisos.push("Es una orden de compra (PO) sin su recepción (PQ) en el día: ¿anticipo? Revisa antes de crearla.");
+          if (!prov) fila.avisos.push(`El proveedor ${datos.sae ? `SAE ${datos.sae} ` : ""}${datos.proveedor_nombre ? `"${datos.proveedor_nombre}" ` : ""}no está en el catálogo de ${unidad}.`);
+          if (!zona) fila.avisos.push(l.region ? `La región "${l.region}" tiene varias zonas: elígela después.` : "Sin zona.");
+          if (datos.centro_costo && !proyecto) fila.avisos.push(`El centro de costo ${datos.centro_costo} no está en los proyectos de ${unidad}.`);
+          const folioFac = p.fac?.c.folio || (partes.length === 1 ? datos.referencia : refs[k]) || "";
+          fila.seed = {
+            unidad_detectada: unidad, dia: fecha,
+            proveedor_id: prov?.id || "", proveedor: prov?.nombre || datos.proveedor_nombre || "",
+            concepto_detallado: esConcepto ? f.sub.nombre : (datos.concepto || ""),
+            importe: p.importe ?? "", subtotal: p.subtotal ?? null, iva: p.iva ?? null, ret_isr: p.ret_isr || null, ret_iva: p.ret_iva || null,
+            moneda, folio_compra_sae: datos.folio_compra || "", folio_factura: folioFac,
+            banco_importado: datos.banco || null, clabe_importada: datos.clabe || datos.cuenta_bancaria || null,
+            zona: zona?.nombre || "", proyecto: proyecto?.nombre || "",
+            ...(p.fac?.c.metodo ? { metodo_pago: p.fac.c.metodo } : {}),
+            ...(p.fac?.c.forma ? { forma_pago: p.fac.c.forma } : {}),
+          };
+          // ¿Ya está en la app? Por folio de compra (y, si la compra se parte, por su factura).
+          const yaFac = previas.find((t) => folioFac && baseNombre(t.folio_factura) && baseNombre(t.folio_factura) === baseNombre(folioFac));
+          if (yaFac || (previas.length && partes.length === 1)) { fila.estado = "existe"; fila.existente = yaFac || previas[0]; out.push(fila); return; }
+          if (previas.length) fila.avisos.push(`La compra ya tiene ${previas.length} transacción(es) con otras facturas: ${previas.map((t) => t.folio_factura || t.folio_transaccion).join(", ")}.`);
+          const dup = prov && txU.find((t) => t.proveedor_id === prov.id && Math.abs((Number(t.importe) || 0) - (Number(p.importe) || 0)) < 0.01
+            && t.dia && t.dia >= sumarDias(fecha, -20) && t.dia <= sumarDias(fecha, 20)
+            && !(t.folio_compra_sae && datos.folio_compra && normFolio(t.folio_compra_sae) !== normFolio(datos.folio_compra)));
+          if (dup) { fila.duplicado = dup; fila.avisos.push(`Posible duplicado: ${dup.folio_transaccion || "(borrador)"} · ${fmtMonto(dup)} · ${dup.dia}.`); }
+          fila.estado = !p.importe ? "error" : prov && !dup && datos.tipo_doc !== "orden" && !previas.length ? "lista" : "revisar";
+          out.push(fila);
+        });
+      }
+      // Cuenta bancaria: por CLABE o por número de cuenta; si el proveedor tiene una sola, esa.
+      const idsProv = [...new Set(out.filter((x) => x.prov && x.seed).map((x) => x.prov.id))];
+      if (idsProv.length) {
+        const { data: cuentas } = await supabase.from("proveedor_cuentas").select("id, proveedor_id, clabe, numero_cuenta").in("proveedor_id", idsProv);
+        const dig = (s) => String(s || "").replace(/\D/g, "");
+        out.forEach((x) => {
+          if (!x.seed || !x.prov || x.estado === "existe") return;
+          const delProv = (cuentas || []).filter((c) => c.proveedor_id === x.prov.id);
+          const cta = dig(x.datos.cuenta_bancaria).replace(/^0+/, "");
+          const c = (x.datos.clabe && delProv.find((cc) => dig(cc.clabe) === x.datos.clabe))
+            || (cta.length >= 6 && delProv.find((cc) => dig(cc.numero_cuenta).replace(/^0+/, "") === cta || dig(cc.clabe).includes(cta)))
+            || (delProv.length === 1 ? delProv[0] : null);
+          x.seed.cuenta_id = c?.id || "";
+          if (!c && (x.datos.clabe || cta)) x.avisos.push(`La cuenta ${x.datos.clabe || x.datos.cuenta_bancaria} (${x.datos.banco || "banco"}) no está registrada para el proveedor.`);
+        });
+      }
+      sinCompra.forEach(({ e, archivos }) => out.push({ clave: e.proveedor.id, e, carpetaNombre: e.proveedor.nombre, region: e.region || "", estado: "sin_compra",
+        avisos: [archivos.length ? `Ninguno de sus ${archivos.length} archivo(s) empieza con P y es PDF.` : "Carpeta vacía."], adjuntos: [] }));
+      if (!vivo.current) return;
+      setFilas(out);
+      setMarcadas(new Set(out.filter((x) => x.estado === "lista").map((x) => x.clave)));
+    } catch (e) { setError(e.message || String(e)); }
+    setAvance("");
+  };
+
+  const crear = async () => {
+    const lista = (filas || []).filter((x) => marcadas.has(x.clave) && elegible(x));
+    if (!lista.length) return;
+    setCreando(true); setError("");
+    try {
+      const res = await onCrearVarias(lista.map((x) => ({ clave: x.clave, seed: x.seed, carpetaId: x.e.proveedor.id, adjuntos: x.adjuntos })),
+        (n, total) => setAvance(`Creando ${n} de ${total}…`));
+      setResultado(res);
+      const ok = new Set(res.filter((r) => r.ok).map((r) => r.clave));
+      setFilas((fs) => fs.map((x) => (ok.has(x.clave) ? { ...x, estado: "creada", creada: res.find((r) => r.clave === x.clave) } : x)));
+      setMarcadas(new Set());
+    } catch (e) { setError(e.message || String(e)); }
+    setAvance(""); setCreando(false);
+  };
+
+  const ESTADOS = {
+    lista: { t: "Lista", c: T.green }, revisar: { t: "Revisar", c: T.amberDim }, existe: { t: "Ya existe", c: T.textFaint },
+    error: { t: "No se pudo leer", c: T.red }, sin_compra: { t: "Sin compra", c: T.textFaint }, creada: { t: "Creada", c: T.accent },
+  };
+  const elegible = (x) => x.seed && (x.estado === "lista" || x.estado === "revisar");
+  const conSeed = (filas || []).filter(elegible);
+  const nMarc = conSeed.filter((x) => marcadas.has(x.clave)).length;
+  const alternar = (k) => setMarcadas((s) => { const n = new Set(s); n.has(k) ? n.delete(k) : n.add(k); return n; });
+  const cuenta = (e) => (filas || []).filter((x) => x.estado === e).length;
+  const th = { textAlign: "left", padding: "6px 8px", fontSize: 11, color: T.textDim, textTransform: "uppercase", letterSpacing: "0.04em", borderBottom: `1px solid ${T.border}`, position: "sticky", top: 0, background: T.panel };
+  const td = { padding: "6px 8px", verticalAlign: "top", borderBottom: `1px solid ${T.borderSoft}` };
+
+  return (
+    <div onClick={creando ? undefined : alCerrar} style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.4)", zIndex: 1000, display: "flex", alignItems: "center", justifyContent: "center", padding: 20 }}>
+      <div onClick={(e) => e.stopPropagation()} style={{ background: T.panel, border: `1px solid ${T.border}`, borderRadius: 12, width: "min(1280px, 100%)", maxHeight: "92vh", display: "flex", flexDirection: "column" }}>
+        <div style={{ padding: "14px 18px", borderBottom: `1px solid ${T.border}` }}>
+          <div style={{ fontSize: 16, fontWeight: 700 }}>📥 Crear transacciones desde las carpetas del día · {unidad}</div>
+          <div style={{ fontSize: 12.5, color: T.textDim, marginTop: 4, lineHeight: 1.5 }}>
+            En cada carpeta de proveedor del día se lee la compra de Aspel (PDF que empieza con P) y su factura (XML). Se crean como
+            <b> borradores</b> ligados a su carpeta, con la compra y la factura registradas como adjuntos. La partida se completa después en “Completar borradores”.
+          </div>
+          <div style={{ display: "flex", gap: 10, alignItems: "center", marginTop: 10, flexWrap: "wrap" }}>
+            <span style={{ fontSize: 12.5 }}>Día de pago</span>
+            <TextInput type="date" value={fecha} onChange={(e) => setFecha(e.target.value)} style={{ width: 150 }} />
+            <Button onClick={escanear} disabled={!!avance || creando || !fecha}>{filas ? "Volver a escanear" : "Escanear carpetas del día"}</Button>
+            {avance && <span style={{ fontSize: 12, color: T.textDim }}>{avance}</span>}
+            {filas && !avance && (
+              <span style={{ fontSize: 12, color: T.textDim }}>
+                {cuenta("lista")} listas · {cuenta("revisar")} por revisar · {cuenta("existe")} ya existen · {cuenta("error")} sin leer · {cuenta("sin_compra")} carpetas sin compra
+                {cuenta("creada") ? ` · ${cuenta("creada")} creadas` : ""}
+              </span>
+            )}
+          </div>
+          {error && <div style={{ fontSize: 13, color: T.red, marginTop: 8 }}>{error}</div>}
+        </div>
+        <div style={{ overflow: "auto", flex: 1 }}>
+          {filas && (
+            <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12.5 }}>
+              <thead><tr>
+                <th style={{ ...th, width: 28 }}>
+                  <input type="checkbox" disabled={!conSeed.length} checked={conSeed.length > 0 && nMarc === conSeed.length}
+                    onChange={() => setMarcadas(nMarc === conSeed.length ? new Set() : new Set(conSeed.map((x) => x.clave)))} />
+                </th>
+                <th style={th}>Estado</th><th style={th}>Carpeta / compra</th><th style={th}>Proveedor</th><th style={th}>Concepto</th>
+                <th style={{ ...th, textAlign: "right" }}>Importe</th><th style={th}>Zona · Proyecto</th><th style={th}>Factura</th><th style={th}>Avisos</th>
+              </tr></thead>
+              <tbody>
+                {filas.map((x) => (
+                  <tr key={x.clave} style={{ opacity: x.estado === "existe" || x.estado === "sin_compra" ? 0.6 : 1 }}>
+                    <td style={td}>{elegible(x) && <input type="checkbox" checked={marcadas.has(x.clave)} onChange={() => alternar(x.clave)} />}</td>
+                    <td style={{ ...td, whiteSpace: "nowrap", fontWeight: 600, color: ESTADOS[x.estado]?.c }}>
+                      {ESTADOS[x.estado]?.t}
+                      {x.estado === "existe" && <div style={{ fontWeight: 400, fontSize: 11.5 }}>{x.existente.folio_transaccion || "(borrador)"}</div>}
+                      {x.estado === "creada" && <div style={{ fontWeight: 400, fontSize: 11.5 }}>borrador</div>}
+                    </td>
+                    <td style={td}>
+                      <div style={{ fontSize: 11.5, color: T.textDim }}>{[x.region, x.carpetaNombre].filter(Boolean).join(" › ")}</div>
+                      {x.f && <a href={x.f.url} target="_blank" rel="noreferrer" style={{ color: T.accent }}>{x.f.sub ? `${x.f.sub.nombre} › ` : ""}{x.f.nombre}</a>}
+                      {x.datos?.folio_compra && <div style={{ fontSize: 11.5, color: T.textFaint }}>{x.datos.tipo_doc === "orden" ? "Orden" : "Compra"} {x.datos.folio_compra}{x.parte ? ` · factura ${x.parte}` : ""}{x.adjuntos.length > 1 && x.datos.orden_compra && x.datos.tipo_doc !== "orden" ? ` · OC ${x.datos.orden_compra}` : ""}</div>}
+                    </td>
+                    <td style={td}>{x.seed ? (x.prov ? x.prov.nombre : <span style={{ color: T.amberDim }}>{x.seed.proveedor || "—"} (no está en catálogo)</span>) : ""}</td>
+                    <td style={{ ...td, maxWidth: 260 }}>{x.seed?.concepto_detallado || ""}</td>
+                    <td style={{ ...td, textAlign: "right", whiteSpace: "nowrap", fontFamily: T.fontMono }}>{x.seed ? fmtMonto(x.seed) : ""}</td>
+                    <td style={td}>{x.seed ? [x.seed.zona || "—", x.seed.proyecto || "—"].join(" · ") : ""}</td>
+                    <td style={{ ...td, whiteSpace: "nowrap" }}>{x.factura ? <>{x.factura.folio || "XML"}{x.adjuntos.some((a) => a.cat === "factura") ? " · PDF" : ""}</> : x.seed ? <span style={{ color: T.textFaint }}>—</span> : ""}</td>
+                    <td style={{ ...td, fontSize: 11.5, color: T.amberDim, maxWidth: 300 }}>{x.avisos.map((a) => <div key={a}>⚠ {a}</div>)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+          {!filas && !avance && !error && <div style={{ padding: 18, fontSize: 13, color: T.textFaint }}>Elige el día y escanea. No se crea nada hasta que lo confirmes.</div>}
+        </div>
+        <div style={{ padding: "12px 18px", borderTop: `1px solid ${T.border}`, display: "flex", gap: 10, justifyContent: "flex-end", alignItems: "center" }}>
+          {resultado && (
+            <span style={{ flex: 1, fontSize: 12.5, color: resultado.some((r) => !r.ok) ? T.red : T.green }}>
+              {resultado.filter((r) => r.ok).length} creada(s) como borrador.
+              {resultado.filter((r) => !r.ok).map((r) => <div key={r.clave}>✕ {r.error}</div>)}
+              {resultado.filter((r) => r.aviso).map((r) => <div key={r.clave + "a"} style={{ color: T.amberDim }}>⚠ {r.aviso}</div>)}
+            </span>
+          )}
+          <Button variant="ghost" onClick={alCerrar} disabled={creando}>Cerrar</Button>
+          {filas && <Button onClick={crear} disabled={!nMarc || creando || !!avance}>{creando ? "Creando…" : `Crear ${nMarc} borrador(es)`}</Button>}
         </div>
       </div>
     </div>
@@ -1602,7 +1954,8 @@ function ArbolDrive({ unidad, transacciones = [], proveedores = [], onCrearTrans
   );
 }
 
-export function EscaneoDrivePanel({ unidad, transacciones = [], proveedores = [], gruposZona = {}, onCrearTransaccion }) {
+export function EscaneoDrivePanel({ unidad, transacciones = [], proveedores = [], gruposZona = {}, onCrearTransaccion, onCrearVarias }) {
+  const [crearDia, setCrearDia] = useState(false);
   const provDeTx = (t) => (t.proveedor_id && proveedores.find((x) => x.id === t.proveedor_id)?.nombre) || t.proveedor || "sin proveedor";
   const [habilitada, setHabilitada] = useState(null);
   const [avance, setAvance] = useState("");
@@ -1802,8 +2155,10 @@ export function EscaneoDrivePanel({ unidad, transacciones = [], proveedores = []
         <div style={{ fontSize: 15, fontWeight: 700, flex: 1 }}>Carpetas en Drive</div>
         <Button variant={vista === "arbol" ? "primary" : "ghost"} onClick={() => setVista("arbol")}>Árbol</Button>
         <Button variant={vista === "ligar" ? "primary" : "ghost"} onClick={() => setVista("ligar")}>Escanear y ligar</Button>
+        {onCrearVarias && <Button variant="ghost" onClick={() => setCrearDia(true)} title="Lee las compras y facturas de las carpetas de un día y crea sus transacciones">📥 Crear del día</Button>}
         <PonerAlDiaDrive unidad={unidad} transacciones={transacciones} />
       </div>
+      {crearDia && <CrearDelDiaModal unidad={unidad} transacciones={transacciones} proveedores={proveedores} alCerrar={() => setCrearDia(false)} onCrearVarias={onCrearVarias} />}
       {vista === "ligar" && <>
       <div style={{ fontSize: 12, color: T.textDim, margin: "4px 0 12px", lineHeight: 1.5 }}>
         Recorre la carpeta abierta en el explorador de abajo (un año, mes, día, región o proveedor; en la raíz, todo) y propone a

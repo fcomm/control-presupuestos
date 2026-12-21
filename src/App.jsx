@@ -403,8 +403,9 @@ const uid = () => {
 // MINOR = feature nueva, PATCH = fix/ajuste menor. Se muestra en el header de
 // la app y debe ir en el nombre del archivo que se comparte (App-v1.5.0.jsx).
 // ----------------------------------------------------------------------
-const APP_VERSION = "3.106.0";
+const APP_VERSION = "3.107.0";
 const CHANGELOG = [
+  { v: "3.107.0", desc: "Transacciones: marcar una compra PPD solo arrastra las parcialidades que se ven con los filtros actuales (antes también las pagadas u ocultas: 8 marcadas en pantalla contaban 24). La barra de selección desglosa sueltas, compras PPD y parcialidades." },
   { v: "3.106.0", desc: "Corrige el error de pantalla “Minified React error #300” en Transacciones, Reporte de pagos y Reporte para Dirección: la paginación se declaraba después de un return anticipado y al cambiar de compañía (o quedar sin datos) React perdía la cuenta de sus hooks." },
   { v: "3.105.0", desc: "Drive: se reconoce la carpeta del proveedor aunque tenga la fecha antepuesta (“101226 00351 LUIS BORIOLI”); antes se tomaba la fecha como código SAE y se creaba otra carpeta. Aplica al crear la carpeta de la transacción, a Escanear y ligar y al Reconocer archivos." },
   { v: "3.104.0", desc: "Vehículos: texto predictivo en el diálogo del vehículo (fabricante, modelo según el fabricante, subtipo, edo. de placas, tipo de carga, uso, adaptaciones y actividad) con los valores que ya existen en la base." },
@@ -15492,7 +15493,12 @@ function TransaccionesTab({ unidad, unidades, partidas, partidasApi, transaccion
   const toggleSeleccion = (id) => setSeleccionadas((prev) => {
     const t = transUnidad.find((x) => x.id === id);
     if (!t?.es_padre) return alternarEnSet(prev, id);
-    const ids = [id, ...hijasDe(t).filter((h) => !estaCancelada(h)).map((h) => h.id)];
+    /* v3.107.0: al marcar solo arrastra las parcialidades que pasan los filtros de la lista
+       (antes también las pagadas u ocultas, y la cuenta no cuadraba con lo que se veía).
+       Al desmarcar sí quita todas. */
+    const visibles = (hijasVisibles[id] || []).filter((h) => !estaCancelada(h)).map((h) => h.id);
+    const todas = hijasDe(t).map((h) => h.id);
+    const ids = prev.has(id) ? [id, ...todas] : [id, ...visibles];
     const next = new Set(prev);
     if (prev.has(id)) ids.forEach((x) => next.delete(x));
     else ids.forEach((x) => next.add(x));
@@ -15991,7 +15997,17 @@ function TransaccionesTab({ unidad, unidades, partidas, partidasApi, transaccion
         )}
         {seleccionadas.size > 0 && (
           <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 14, padding: "10px 14px", background: T.accentBg, border: `1px solid ${T.accent}55`, borderRadius: 6, flexWrap: "wrap" }}>
-            <span style={{ fontSize: 12.5, color: T.text }}>{seleccionadas.size} seleccionada(s)</span>
+            <span style={{ fontSize: 12.5, color: T.text }}>
+              {seleccionadas.size} seleccionada(s)
+              {(() => {
+                const sel = transUnidad.filter((t) => seleccionadas.has(t.id));
+                const parc = sel.filter((t) => t.transaccion_padre_id).length;
+                const ppd = sel.filter((t) => t.es_padre).length;
+                return parc || ppd
+                  ? <span style={{ color: T.textDim }}> · {sel.length - parc - ppd} sueltas{ppd ? `, ${ppd} compra(s) PPD` : ""}{parc ? `, ${parc} parcialidad(es)` : ""}</span>
+                  : null;
+              })()}
+            </span>
             <Button onClick={() => marcarReportadas(true)} disabled={marcandoReportado}>
               {marcandoReportado ? "Marcando…" : "Marcar como reportadas a Dirección"}
             </Button>

@@ -403,8 +403,9 @@ const uid = () => {
 // MINOR = feature nueva, PATCH = fix/ajuste menor. Se muestra en el header de
 // la app y debe ir en el nombre del archivo que se comparte (App-v1.5.0.jsx).
 // ----------------------------------------------------------------------
-const APP_VERSION = "3.115.0";
+const APP_VERSION = "3.116.0";
 const CHANGELOG = [
+  { v: "3.116.0", desc: "Reglas de cuenta por proveedor: cada cuenta bancaria tiene “Usar para” (categorías). Al capturar, la app elige la cuenta que corresponde a la categoría (p. ej. Lepacaba: Combustible …5174, Mantenimiento vehicular …5277); avisa si la elegida no corresponde, lo marca en la columna Cuenta bancaria y en Alertas hay una lista para corregir las sin pagar." },
   { v: "3.115.0", desc: "Transacciones: nueva columna “Cuenta bancaria” con el banco y la CLABE (o número de cuenta) a la que se paga; si no hay una elegida, avisa si el proveedor tiene cuentas sin elegir, solo trae la del documento importado o no tiene cuentas. Se muestra u oculta en Columnas." },
   { v: "3.114.0", desc: "Crear transacción desde la carpeta: también se puede leer una factura. El XML del CFDI se lee exacto; si se elige el PDF de la factura se usa su XML de la carpeta (mismo nombre) y, si no hay, el PDF se lee con IA. Precarga proveedor (RFC, o el número SAE de la carpeta), importe y desglose, moneda, folio y UUID, método y forma de pago." },
   { v: "3.113.0", desc: "Drive: el expediente deja de ser el paso intermedio de las transacciones. Lo que se adjunta espera en Supabase y, en cuanto la transacción tiene carpeta del día, se sube directo a ella (queda como archivo de la carpeta) y se borra de Supabase. Si la transacción cambia de carpeta, sus archivos se mueven en lugar de copiarse. El REG sigue en su expediente y las SMI no cambian." },
@@ -1072,12 +1073,69 @@ async function maxFolioTransaccionReal(prefix) {
    les asignaba folio porque todos preguntaban solo por registrada_en. */
 /* v3.93.0: la cuenta que se pone sola al elegir proveedor: si tiene una sola cuenta, esa;
    si tiene varias pero solo una en la moneda de la transacción, esa. Si no, ninguna. */
-function cuentaAutomatica(cuentas, proveedorId, moneda) {
+/* v3.116.0: reglas por cuenta ("Usar para": categorías). Con categoría, primero la cuenta cuya regla
+   la incluye; si no hay, las cuentas sin regla. Ej.: Lepacaba …5174 Combustible, …5277 Mantenimiento. */
+const normCatCta = (s) => String(s || "").trim().toUpperCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+const reglaDeCuenta = (c) => (Array.isArray(c?.usar_para) ? c.usar_para.filter(Boolean) : []);
+const cuentaAplicaA = (c, categoria) => { const r = reglaDeCuenta(c); return !r.length || !categoria || r.some((x) => normCatCta(x) === normCatCta(categoria)); };
+function cuentaAutomatica(cuentas, proveedorId, moneda, categoria) {
   if (!proveedorId) return "";
   const todas = cuentas.filter((c) => c.proveedor_id === proveedorId);
-  if (todas.length === 1) return todas[0].id;
   const enMoneda = todas.filter((c) => mismaMoneda(c.divisa || "MXP", moneda || "MXP"));
+  if (categoria) {
+    const porRegla = enMoneda.filter((c) => reglaDeCuenta(c).some((x) => normCatCta(x) === normCatCta(categoria)));
+    if (porRegla.length === 1) return porRegla[0].id;
+    if (porRegla.length > 1) return "";
+  }
+  const libres = todas.some((c) => reglaDeCuenta(c).length) ? enMoneda.filter((c) => !reglaDeCuenta(c).length) : null;
+  if (libres) return libres.length === 1 ? libres[0].id : "";
+  if (todas.length === 1) return todas[0].id;
   return enMoneda.length === 1 ? enMoneda[0].id : "";
+}
+/* Si la cuenta elegida no corresponde a la categoría según la regla, la que sí. */
+function cuentaFueraDeRegla(cuentas, t) {
+  const c = t.cuenta_id ? cuentas.find((x) => x.id === t.cuenta_id) : null;
+  const sugerida = cuentaAutomatica(cuentas, t.proveedor_id, t.moneda, t.categoria);
+  if (c && cuentaAplicaA(c, t.categoria)) return null;
+  if (!c && !sugerida) return null;
+  if (!c && !cuentas.some((x) => x.proveedor_id === t.proveedor_id && reglaDeCuenta(x).length)) return null;
+  return { actual: c, sugerida: sugerida ? cuentas.find((x) => x.id === sugerida) : null };
+}
+function UsarParaCuenta({ cuenta, cuentasApi }) {
+  return (
+    <span onClick={(e) => e.stopPropagation()} style={{ display: "inline-block", minWidth: 150 }}>
+      <MultiSelect opciones={CATEGORIAS_TODAS} seleccionados={reglaDeCuenta(cuenta)} todosLabel="Cualquier categoría" unidadLabel=" categorías"
+        onChange={(v) => cuentasApi.update(cuenta.id, { usar_para: v }).catch((e) => alert("No se pudo guardar: " + (e.message || e)))} />
+    </span>
+  );
+}
+function AlertaCuentaRegla({ transacciones, cuentas, transaccionesApi, onAbrir }) {
+  const [trabajando, setTrabajando] = useState(false);
+  const filas = transacciones.filter((t) => t.status !== "Pagado" && t.proveedor_id && !t.es_padre)
+    .map((t) => ({ t, r: cuentaFueraDeRegla(cuentas, t) })).filter((x) => x.r);
+  if (!filas.length) return null;
+  const txt = (c) => (c ? `${c.banco || ""} …${String(c.clabe || c.numero_cuenta || "").slice(-4)}` : "sin cuenta");
+  const corregir = async (lista) => {
+    setTrabajando(true);
+    for (const { t, r } of lista) if (r.sugerida) { try { await transaccionesApi.update(t.id, { cuenta_id: r.sugerida.id }); } catch (e) { alert(`${t.folio_transaccion || ""}: ${e.message || e}`); } }
+    setTrabajando(false);
+  };
+  const corregibles = filas.filter((x) => x.r.sugerida);
+  return (
+    <Panel title={`Cuenta bancaria fuera de la regla del proveedor · ${filas.length}`}
+      subtitle="La cuenta elegida no es la que el proveedor usa para esa categoría (Catálogo › cuenta › Usar para). Solo transacciones sin pagar.">
+      {corregibles.length > 0 && <div style={{ marginBottom: 10 }}><Button onClick={() => corregir(corregibles)} disabled={trabajando}>{trabajando ? "Corrigiendo…" : `Corregir ${corregibles.length}`}</Button></div>}
+      <table style={tableStyle}><thead><tr>{["ID", "Día", "Proveedor", "Categoría", "Cuenta actual", "Según la regla", ""].map((h) => <th key={h} style={thStyle}>{h}</th>)}</tr></thead>
+        <tbody>{filas.map(({ t, r }) => (
+          <tr key={t.id}>
+            <td style={{ ...tdStyle, color: T.accent, fontWeight: 600, cursor: "pointer" }} onClick={() => onAbrir?.(t)}>{t.folio_transaccion || "(borrador)"}</td>
+            <td style={tdStyle}>{t.dia || "—"}</td><td style={tdStyle}>{t.proveedor}</td><td style={tdStyle}>{t.categoria || "—"}</td>
+            <td style={{ ...tdStyle, color: T.red }}>{txt(r.actual)}</td>
+            <td style={{ ...tdStyle, color: T.teal }}>{r.sugerida ? txt(r.sugerida) : "— (ninguna cuenta tiene esa categoría)"}</td>
+            <td style={tdStyle}>{r.sugerida && <Button variant="ghost" style={{ padding: "3px 10px" }} disabled={trabajando} onClick={() => corregir([{ t, r }])}>Corregir</Button>}</td>
+          </tr>))}</tbody></table>
+    </Panel>
+  );
 }
 
 const pendienteDeRegistro = (t) => !!t && (!t.registrada_en || !t.folio_transaccion);
@@ -2405,7 +2463,7 @@ function ProveedorPickerButton({ proveedores, value, onChange, placeholder = "El
                   {cuentasDeEditando.length > 0 && (
                     <table style={{ ...tableStyle, marginBottom: 10 }}>
                       <thead>
-                        <tr>{["Banco","CLABE","No. Cuenta","Divisa",""].map((h) => <th key={h} style={thStyle}>{h}</th>)}</tr>
+                        <tr>{["Banco","CLABE","No. Cuenta","Divisa","Usar para",""].map((h) => <th key={h} style={thStyle}>{h}</th>)}</tr>
                       </thead>
                       <tbody>
                         {cuentasDeEditando.map((c) => (
@@ -2415,6 +2473,7 @@ function ProveedorPickerButton({ proveedores, value, onChange, placeholder = "El
                             <td style={{ ...tdStyle, fontFamily: T.fontMono }}>{c.clabe || "—"}</td>
                             <td style={{ ...tdStyle, fontFamily: T.fontMono }}>{c.numero_cuenta || "—"}</td>
                             <td style={tdStyle}><Pill>{c.divisa || "MXP"}</Pill></td>
+                            <td style={tdStyle}><UsarParaCuenta cuenta={c} cuentasApi={cuentasApi} /></td>
                             <td style={{ ...tdStyle, whiteSpace: "nowrap" }}>
                               <Button type="button" variant="ghost" onClick={() => iniciarEditarCuenta(c)} style={{ padding: "4px 10px", marginRight: 6 }}>Editar</Button>
                               <Button type="button" variant="danger" onClick={() => eliminarCuentaEditando(c.id)} style={{ padding: "4px 10px" }}>Eliminar</Button>
@@ -9186,10 +9245,12 @@ function TransaccionQuickEditModal({ transaccion, onClose, transaccionesApi, pro
   const cuentasDelProveedorSeleccionado = form.proveedor_id ? cuentasApi.rows.filter((c) => c.proveedor_id === form.proveedor_id) : [];
   // Si el proveedor tiene una sola cuenta (o llega su cuenta después de darlo de alta), se pone sola.
   useEffect(() => {
-    if (!form.proveedor_id || form.cuenta_id) return;
-    const id = cuentaAutomatica(cuentasApi.rows, form.proveedor_id, form.moneda);
-    if (id) setForm((f) => (f.proveedor_id === form.proveedor_id && !f.cuenta_id ? { ...f, cuenta_id: id } : f));
-  }, [form.proveedor_id, form.moneda, cuentasDelProveedorSeleccionado.length]);
+    if (!form.proveedor_id) return;
+    const actual = form.cuenta_id ? cuentasApi.rows.find((c) => c.id === form.cuenta_id) : null;
+    if (actual && cuentaAplicaA(actual, form.categoria)) return;
+    const id = cuentaAutomatica(cuentasApi.rows, form.proveedor_id, form.moneda, form.categoria);
+    if (id && id !== form.cuenta_id && form.status !== "Pagado") setForm((f) => (f.proveedor_id === form.proveedor_id ? { ...f, cuenta_id: id } : f));
+  }, [form.proveedor_id, form.moneda, form.categoria, cuentasDelProveedorSeleccionado.length]);
 
   const submit = async (e) => {
     e.preventDefault();
@@ -14018,11 +14079,15 @@ function TransaccionesTab({ unidad, unidades, partidas, partidasApi, transaccion
   const [sppDe, setSppDe] = useState(null);
   const cuentasDelProveedorSeleccionado = form.proveedor_id ? cuentasApi.rows.filter((c) => c.proveedor_id === form.proveedor_id) : [];
   // v3.93.0: si el proveedor tiene una sola cuenta (o una sola en la moneda), se pone sola.
+  /* v3.116.0: también por la regla de la cuenta según la categoría; si la elegida no le corresponde
+     y hay una que sí, se cambia (solo sin pagar). */
   useEffect(() => {
-    if (!form.proveedor_id || form.cuenta_id) return;
-    const id = cuentaAutomatica(cuentasApi.rows, form.proveedor_id, form.moneda);
-    if (id) setForm((f) => (f.proveedor_id === form.proveedor_id && !f.cuenta_id ? { ...f, cuenta_id: id } : f));
-  }, [form.proveedor_id, form.moneda, cuentasDelProveedorSeleccionado.length]);
+    if (!form.proveedor_id) return;
+    const actual = form.cuenta_id ? cuentasApi.rows.find((c) => c.id === form.cuenta_id) : null;
+    if (actual && cuentaAplicaA(actual, form.categoria)) return;
+    const id = cuentaAutomatica(cuentasApi.rows, form.proveedor_id, form.moneda, form.categoria);
+    if (id && id !== form.cuenta_id && form.status !== "Pagado") setForm((f) => (f.proveedor_id === form.proveedor_id ? { ...f, cuenta_id: id } : f));
+  }, [form.proveedor_id, form.moneda, form.categoria, cuentasDelProveedorSeleccionado.length]);
   const transUnidad = useMemo(() => transacciones.filter((t) => t.unidad_detectada === unidad), [transacciones, unidad]);
   /* v3.27.0: contratos con clientes, para asignarle a la transacción el suyo.
      v3.51.0: lectura simple, sin suscripción en vivo (la lista casi no cambia
@@ -14532,6 +14597,7 @@ function TransaccionesTab({ unidad, unidades, partidas, partidasApi, transaccion
             <span title={[c.banco, c.clabe && `CLABE ${c.clabe}`, c.numero_cuenta && `Cuenta ${c.numero_cuenta}`, c.divisa, c.swift && `SWIFT ${c.swift}`].filter(Boolean).join("\n")} style={{ lineHeight: 1.35 }}>
               <span style={{ color: T.text }}>{c.banco || "—"}</span>
               <span style={{ display: "block", ...mono, color: T.textDim }}>{num}{c.divisa && c.divisa !== "MXN" && c.divisa !== "MXP" ? ` · ${c.divisa}` : ""}</span>
+              {!cuentaAplicaA(c, t.categoria) && <span style={{ display: "block", fontSize: 10.5, color: T.amber }} title={`La cuenta es para: ${reglaDeCuenta(c).join(", ")}`}>⚠ no es de {t.categoria}</span>}
             </span>
           );
         }
@@ -16323,6 +16389,7 @@ function TransaccionesTab({ unidad, unidades, partidas, partidasApi, transaccion
           <AlertaPartidaMesAnterior partidas={partidas} transaccionesApi={transaccionesApi}
             transacciones={transUnidad.filter((t) => !estaCancelada(t))} />
           <AlertaAnticiposDashboard unidad={unidad} transacciones={transacciones} onAbrir={startEdit} />
+          <AlertaCuentaRegla transacciones={transUnidad.filter((t) => !estaCancelada(t))} cuentas={cuentasApi.rows} transaccionesApi={transaccionesApi} onAbrir={startEdit} />
         </div>
       )}
 
@@ -16909,6 +16976,9 @@ function TransaccionesTab({ unidad, unidades, partidas, partidasApi, transaccion
                   </Select>
                   <CuentasProveedorTip cuentas={cuentasDelProveedorSeleccionado} seleccionadaId={form.cuenta_id} />
                 </div>
+                {(() => { const c = cuentasDelProveedorSeleccionado.find((x) => x.id === form.cuenta_id);
+                  return c && !cuentaAplicaA(c, form.categoria)
+                    ? <div style={{ fontSize: 11.5, color: T.amber, marginTop: 4 }}>⚠ Esta cuenta es para {reglaDeCuenta(c).join(", ")}; la categoría es {form.categoria}.</div> : null; })()}
               </Field>
               <Field label="Proveedor / razón social (texto)" style={{ gridColumn: "span 2" }}>
                 <TextInput value={form.proveedor} readOnly={esParcialidad(form)} onChange={(e) => setForm({ ...form, proveedor: e.target.value })} placeholder="Se llena solo al elegir del catálogo, o captúralo si no está dado de alta" />
@@ -25255,7 +25325,7 @@ function ProveedoresPanel({ unidad, proveedoresApi, cuentasApi, perfilesApi, lis
               {cuentasDelProveedor.length > 0 && (
                 <table style={{ ...tableStyle, marginBottom: 12 }}>
                   <thead>
-                    <tr>{["Banco","Sucursal","SWIFT","CLABE","No. Cuenta","Divisa",""].map((h) => <th key={h} style={thStyle}>{h}</th>)}</tr>
+                    <tr>{["Banco","Sucursal","SWIFT","CLABE","No. Cuenta","Divisa","Usar para",""].map((h) => <th key={h} style={thStyle}>{h}</th>)}</tr>
                   </thead>
                   <tbody>
                     {cuentasDelProveedor.map((c) => (
@@ -25266,6 +25336,7 @@ function ProveedoresPanel({ unidad, proveedoresApi, cuentasApi, perfilesApi, lis
                         <td style={{ ...tdStyle, fontFamily: T.fontMono }}>{c.clabe || "—"}</td>
                         <td style={{ ...tdStyle, fontFamily: T.fontMono }}>{c.numero_cuenta || "—"}</td>
                         <td style={tdStyle}><Pill>{c.divisa || "MXP"}</Pill></td>
+                        <td style={tdStyle}><UsarParaCuenta cuenta={c} cuentasApi={cuentasApi} /></td>
                         <td style={tdStyle}><Button variant="danger" onClick={() => eliminarCuenta(c.id)}>Eliminar</Button></td>
                       </tr>
                     ))}

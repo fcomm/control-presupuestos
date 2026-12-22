@@ -177,6 +177,7 @@ const GROUP_OPCIONES_TRANS = [
   { value: "zona", label: "Zona" },
   { value: "area", label: "Área" },
   { value: "proveedor", label: "Proveedor" },
+  { value: "folio_compra_sae", label: "Folio compra SAE" },
   { value: "proyecto", label: "Proyecto (transacción)" },
   { value: "status", label: "Status" },
   { value: "moneda", label: "Moneda" },
@@ -191,6 +192,7 @@ const GROUP_OPCIONES_SINVINC = [
   { value: "zona", label: "Zona" },
   { value: "area", label: "Área" },
   { value: "proveedor", label: "Proveedor" },
+  { value: "folio_compra_sae", label: "Folio compra SAE" },
   { value: "proyecto", label: "Proyecto" },
   { value: "status", label: "Status" },
   { value: "moneda", label: "Moneda" },
@@ -403,8 +405,9 @@ const uid = () => {
 // MINOR = feature nueva, PATCH = fix/ajuste menor. Se muestra en el header de
 // la app y debe ir en el nombre del archivo que se comparte (App-v1.5.0.jsx).
 // ----------------------------------------------------------------------
-const APP_VERSION = "3.124.0";
+const APP_VERSION = "3.125.0";
 const CHANGELOG = [
+  { v: "3.125.0", desc: "Transacciones (y Sin vincular): Agrupar por “Folio compra SAE”, para ver juntas las transacciones de una misma compra." },
   { v: "3.124.0", desc: "Pagos por cuenta: columna “Compras” con cuántas compras (folios SAE) cubre el monto de cada renglón." },
   { v: "3.123.0", desc: "Pagos por cuenta: el proveedor va como columna de una sola tabla (con filtro de Excel), no como encabezado; con dos monedas lleva columna Moneda y un total por moneda." },
   { v: "3.122.0", desc: "Reporte de Pagos: botón “Pagos por cuenta”, un Excel para Pagos con lo que se paga a cada cuenta de cada proveedor en el día (agrupado por proveedor y cuenta, con folios de compra SAE, ID proveedor SAE, banco, CLABE, cuenta, SWIFT y monto; total por moneda; en amarillo lo que no tiene cuenta)." },

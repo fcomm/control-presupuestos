@@ -403,8 +403,9 @@ const uid = () => {
 // MINOR = feature nueva, PATCH = fix/ajuste menor. Se muestra en el header de
 // la app y debe ir en el nombre del archivo que se comparte (App-v1.5.0.jsx).
 // ----------------------------------------------------------------------
-const APP_VERSION = "3.118.0";
+const APP_VERSION = "3.119.0";
 const CHANGELOG = [
+  { v: "3.119.0", desc: "Catálogo › Proveedores: el diálogo del proveedor es más ancho y la tabla de cuentas ya no parte la CLABE, el número de cuenta ni los encabezados (si no cabe, se desplaza a lo ancho)." },
   { v: "3.118.0", desc: "Catálogo › Proveedores: las cuentas bancarias ya se pueden editar (botón Editar en cada cuenta; el formulario de abajo pasa a “Guardar cuenta”). Al guardar se limpian CLABE y número a solo dígitos y avisa si la CLABE no tiene 18." },
   { v: "3.117.0", desc: "Usuarios y permisos: nueva columna Regiones. Un usuario con regiones elegidas (p. ej. Zona Norte) solo ve y captura transacciones cuya zona pertenece a esas regiones —QRO y las demás quedan ocultas—; las que aún no tienen zona sí las ve. Lo aplica la base de datos, no solo la pantalla." },
   { v: "3.116.0", desc: "Reglas de cuenta por proveedor: cada cuenta bancaria tiene “Usar para” (categorías). Al capturar, la app elige la cuenta que corresponde a la categoría (p. ej. Lepacaba: Combustible …5174, Mantenimiento vehicular …5277); avisa si la elegida no corresponde, lo marca en la columna Cuenta bancaria y en Alertas hay una lista para corregir las sin pagar." },
@@ -25334,7 +25335,7 @@ function ProveedoresPanel({ unidad, proveedoresApi, cuentasApi, perfilesApi, lis
       )}
 
       {modalOpen && (
-        <Modal title={editId ? "Editar proveedor" : "Nuevo proveedor"} subtitle={`Catálogo de ${unidad}`} onClose={closeModal} width={820} cerrarAlHacerClicFuera={false}>
+        <Modal title={editId ? "Editar proveedor" : "Nuevo proveedor"} subtitle={`Catálogo de ${unidad}`} onClose={closeModal} width={1180} cerrarAlHacerClicFuera={false}>
           <AutoriaCaption record={form} perfilesApi={perfilesApi} />
           <form onSubmit={submit} style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 12, marginBottom: 20 }}>
             <Field label="Nombre" style={{ gridColumn: "span 3" }}>
@@ -25364,18 +25365,19 @@ function ProveedoresPanel({ unidad, proveedoresApi, cuentasApi, perfilesApi, lis
                 Cuentas bancarias ({cuentasDelProveedor.length})
               </div>
               {cuentasDelProveedor.length > 0 && (
-                <table style={{ ...tableStyle, marginBottom: 12 }}>
+                <div style={{ overflowX: "auto", marginBottom: 12 }}>
+                <table style={{ ...tableStyle, marginBottom: 0 }}>
                   <thead>
-                    <tr>{["Banco","Sucursal","SWIFT","CLABE","No. Cuenta","Divisa","Usar para",""].map((h) => <th key={h} style={thStyle}>{h}</th>)}</tr>
+                    <tr>{["Banco","Sucursal","SWIFT","CLABE","No. Cuenta","Divisa","Usar para",""].map((h) => <th key={h} style={{ ...thStyle, whiteSpace: "nowrap" }}>{h}</th>)}</tr>
                   </thead>
                   <tbody>
                     {cuentasDelProveedor.map((c) => (
                       <tr key={c.id} style={c.id === cuentaCatEditId ? { background: T.accentBg } : undefined}>
-                        <td style={tdStyle}>{c.banco || "—"}</td>
+                        <td style={{ ...tdStyle, whiteSpace: "nowrap" }}>{c.banco || "—"}</td>
                         <td style={tdStyle}>{c.sucursal || "—"}</td>
-                        <td style={{ ...tdStyle, fontFamily: T.fontMono }}>{c.swift || "—"}</td>
-                        <td style={{ ...tdStyle, fontFamily: T.fontMono }}>{c.clabe || "—"}</td>
-                        <td style={{ ...tdStyle, fontFamily: T.fontMono }}>{c.numero_cuenta || "—"}</td>
+                        <td style={{ ...tdStyle, fontFamily: T.fontMono, whiteSpace: "nowrap" }}>{c.swift || "—"}</td>
+                        <td style={{ ...tdStyle, fontFamily: T.fontMono, whiteSpace: "nowrap" }}>{c.clabe || "—"}</td>
+                        <td style={{ ...tdStyle, fontFamily: T.fontMono, whiteSpace: "nowrap" }}>{c.numero_cuenta || "—"}</td>
                         <td style={tdStyle}><Pill>{c.divisa || "MXP"}</Pill></td>
                         <td style={tdStyle}><UsarParaCuenta cuenta={c} cuentasApi={cuentasApi} /></td>
                         <td style={{ ...tdStyle, whiteSpace: "nowrap" }}>
@@ -25386,6 +25388,7 @@ function ProveedoresPanel({ unidad, proveedoresApi, cuentasApi, perfilesApi, lis
                     ))}
                   </tbody>
                 </table>
+                </div>
               )}
               <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 8, marginBottom: 8 }}>
                 <Field label="Banco">

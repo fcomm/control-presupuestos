@@ -403,8 +403,9 @@ const uid = () => {
 // MINOR = feature nueva, PATCH = fix/ajuste menor. Se muestra en el header de
 // la app y debe ir en el nombre del archivo que se comparte (App-v1.5.0.jsx).
 // ----------------------------------------------------------------------
-const APP_VERSION = "3.116.0";
+const APP_VERSION = "3.117.0";
 const CHANGELOG = [
+  { v: "3.117.0", desc: "Usuarios y permisos: nueva columna Regiones. Un usuario con regiones elegidas (p. ej. Zona Norte) solo ve y captura transacciones cuya zona pertenece a esas regiones —QRO y las demás quedan ocultas—; las que aún no tienen zona sí las ve. Lo aplica la base de datos, no solo la pantalla." },
   { v: "3.116.0", desc: "Reglas de cuenta por proveedor: cada cuenta bancaria tiene “Usar para” (categorías). Al capturar, la app elige la cuenta que corresponde a la categoría (p. ej. Lepacaba: Combustible …5174, Mantenimiento vehicular …5277); avisa si la elegida no corresponde, lo marca en la columna Cuenta bancaria y en Alertas hay una lista para corregir las sin pagar." },
   { v: "3.115.0", desc: "Transacciones: nueva columna “Cuenta bancaria” con el banco y la CLABE (o número de cuenta) a la que se paga; si no hay una elegida, avisa si el proveedor tiene cuentas sin elegir, solo trae la del documento importado o no tiene cuentas. Se muestra u oculta en Columnas." },
   { v: "3.114.0", desc: "Crear transacción desde la carpeta: también se puede leer una factura. El XML del CFDI se lee exacto; si se elige el PDF de la factura se usa su XML de la carpeta (mismo nombre) y, si no hay, el PDF se lee con IA. Precarga proveedor (RFC, o el número SAE de la carpeta), importe y desglose, moneda, folio y UUID, método y forma de pago." },
@@ -24471,6 +24472,23 @@ function UsuariosPanel({ perfilesApi, session }) {
       || String(a.nombre || a.email || "").localeCompare(String(b.nombre || b.email || "")));
 
   const [borrador, setBorrador] = useState({}); // { [id]: { OSB: "lectura", ... } }
+  /* v3.117.0: regiones (grupos de zonas) que puede ver. Vacío = todas. Lo aplica la base. */
+  const [regionesCat, setRegionesCat] = useState([]);
+  useEffect(() => {
+    supabase.from("zonas").select("grupo").then(({ data }) =>
+      setRegionesCat([...new Set((data || []).map((z) => z.grupo).filter(Boolean))].sort()));
+  }, []);
+  const guardarRegiones = async (p, regiones) => {
+    setAviso(null); setGuardando(p.id);
+    try {
+      const { error } = await supabase.rpc("admin_guardar_regiones", { p_usuario: String(p.id), p_regiones: regiones.length ? regiones : null });
+      if (error) throw error;
+      setEditados((e) => ({ ...e, [p.id]: { ...(e[p.id] || {}), regiones_permitidas: regiones.length ? regiones : null } }));
+      setAviso({ tono: "teal", texto: `Regiones de ${p.nombre || p.email}: ${regiones.length ? regiones.join(", ") : "todas"}. Se aplica la próxima vez que recargue la página.` });
+    } catch (err) {
+      setAviso({ tono: "red", texto: "No se pudieron guardar las regiones: " + (err.message || err) });
+    } finally { setGuardando(null); }
+  };
   const nivelVisto = (p, u) => borrador[p.id]?.[u] ?? nivelDe(p, u);
   const cambiado = (p) => UNIDAD_KEYS.some((u) => nivelVisto(p, u) !== nivelDe(p, u));
 
@@ -24517,6 +24535,7 @@ function UsuariosPanel({ perfilesApi, session }) {
             <tr style={{ color: T.textDim, fontSize: 10.5, textTransform: "uppercase", letterSpacing: "0.06em", textAlign: "left" }}>
               <th style={{ padding: "8px 10px" }}>Usuario</th>
               {UNIDAD_KEYS.map((u) => <th key={u} style={{ padding: "8px 10px" }}>{u}</th>)}
+              <th style={{ padding: "8px 10px" }} title="Transacciones que ve, por región de su zona. Vacío = todas.">Regiones</th>
               <th style={{ padding: "8px 10px" }} />
             </tr>
           </thead>
@@ -24543,6 +24562,12 @@ function UsuariosPanel({ perfilesApi, session }) {
                     </td>
                   );
                 })}
+                <td style={{ padding: "8px 10px", minWidth: 170 }}>
+                  {p.es_admin
+                    ? <span style={{ fontSize: 11.5, color: T.textFaint }}>Todas (admin)</span>
+                    : <MultiSelect opciones={regionesCat} seleccionados={p.regiones_permitidas || []} todosLabel="Todas las regiones" unidadLabel=" regiones"
+                        onChange={(v) => guardarRegiones(p, v)} />}
+                </td>
                 <td style={{ padding: "8px 10px", whiteSpace: "nowrap" }}>
                   {cambiado(p) && (
                     <>
@@ -24569,6 +24594,7 @@ function UsuariosPanel({ perfilesApi, session }) {
       )}
       <div style={{ fontSize: 11.5, color: T.textFaint, marginTop: 12, lineHeight: 1.6 }}>
         Quién es administrador se asigna en Supabase. Los usuarios nuevos entran con Edición total en las tres compañías.
+        Regiones: un usuario con regiones elegidas solo ve (y solo puede capturar) transacciones cuya zona es de esas regiones; las que aún no tienen zona sí las ve. Los administradores ven todo.
       </div>
     </Panel>
   );

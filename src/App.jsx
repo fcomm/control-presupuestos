@@ -403,8 +403,9 @@ const uid = () => {
 // MINOR = feature nueva, PATCH = fix/ajuste menor. Se muestra en el header de
 // la app y debe ir en el nombre del archivo que se comparte (App-v1.5.0.jsx).
 // ----------------------------------------------------------------------
-const APP_VERSION = "3.117.0";
+const APP_VERSION = "3.118.0";
 const CHANGELOG = [
+  { v: "3.118.0", desc: "Catálogo › Proveedores: las cuentas bancarias ya se pueden editar (botón Editar en cada cuenta; el formulario de abajo pasa a “Guardar cuenta”). Al guardar se limpian CLABE y número a solo dígitos y avisa si la CLABE no tiene 18." },
   { v: "3.117.0", desc: "Usuarios y permisos: nueva columna Regiones. Un usuario con regiones elegidas (p. ej. Zona Norte) solo ve y captura transacciones cuya zona pertenece a esas regiones —QRO y las demás quedan ocultas—; las que aún no tienen zona sí las ve. Lo aplica la base de datos, no solo la pantalla." },
   { v: "3.116.0", desc: "Reglas de cuenta por proveedor: cada cuenta bancaria tiene “Usar para” (categorías). Al capturar, la app elige la cuenta que corresponde a la categoría (p. ej. Lepacaba: Combustible …5174, Mantenimiento vehicular …5277); avisa si la elegida no corresponde, lo marca en la columna Cuenta bancaria y en Alertas hay una lista para corregir las sin pagar." },
   { v: "3.115.0", desc: "Transacciones: nueva columna “Cuenta bancaria” con el banco y la CLABE (o número de cuenta) a la que se paga; si no hay una elegida, avisa si el proveedor tiene cuentas sin elegir, solo trae la del documento importado o no tiene cuentas. Se muestra u oculta en Columnas." },
@@ -25106,8 +25107,8 @@ function ProveedoresPanel({ unidad, proveedoresApi, cuentasApi, perfilesApi, lis
   });
 
   const openNew = () => { setForm(blank); setEditId(null); setNuevaCuenta(cuentaBlank); setModalOpen(true); };
-  const startEdit = (p) => { setForm(p); setEditId(p.id); setNuevaCuenta(cuentaBlank); setModalOpen(true); };
-  const closeModal = () => { setModalOpen(false); setEditId(null); setForm(blank); setNuevaCuenta(cuentaBlank); };
+  const startEdit = (p) => { setForm(p); setEditId(p.id); setNuevaCuenta(cuentaBlank); setCuentaCatEditId(null); setModalOpen(true); };
+  const closeModal = () => { setModalOpen(false); setEditId(null); setForm(blank); setNuevaCuenta(cuentaBlank); setCuentaCatEditId(null); };
   /* Antes se borraba de una: la confirmación advertía de las cuentas
      bancarias, pero no de las transacciones. Borrar un proveedor con
      movimientos dejaba esas filas apuntando a un id inexistente, y el
@@ -25171,17 +25172,31 @@ function ProveedoresPanel({ unidad, proveedoresApi, cuentasApi, perfilesApi, lis
     }
   };
 
+  /* v3.118.0: las cuentas también se editan en el catálogo (antes solo agregar y eliminar). */
+  const [cuentaCatEditId, setCuentaCatEditId] = useState(null);
+  const editarCuentaCat = (c) => {
+    setCuentaCatEditId(c.id);
+    setNuevaCuenta({ banco: c.banco || "", sucursal: c.sucursal || "", swift: c.swift || "",
+      clabe: c.clabe || "", numero_cuenta: c.numero_cuenta || "", divisa: c.divisa || "MXP" });
+  };
+  const cancelarCuentaCat = () => { setCuentaCatEditId(null); setNuevaCuenta(cuentaBlank); };
   const agregarCuenta = async () => {
     if (!editId) return;
     if (!nuevaCuenta.banco.trim() && !nuevaCuenta.clabe.trim() && !nuevaCuenta.numero_cuenta.trim()) return;
+    const solo = (v) => { const d = String(v || "").replace(/\D/g, ""); return d || String(v || "").trim(); };
+    const limpia = { ...nuevaCuenta, banco: nuevaCuenta.banco.trim(), sucursal: nuevaCuenta.sucursal.trim(), swift: nuevaCuenta.swift.trim().toUpperCase(),
+      clabe: solo(nuevaCuenta.clabe), numero_cuenta: solo(nuevaCuenta.numero_cuenta) };
+    if (/^\d+$/.test(limpia.clabe) && limpia.clabe.length !== 18 && !confirm(`La CLABE tiene ${limpia.clabe.length} dígitos (debe tener 18). ¿Guardarla así?`)) return;
     try {
-      await cuentasApi.insert({ id: uid(), proveedor_id: editId, ...nuevaCuenta });
+      if (cuentaCatEditId) await cuentasApi.update(cuentaCatEditId, limpia);
+      else await cuentasApi.insert({ id: uid(), proveedor_id: editId, ...limpia });
+      setCuentaCatEditId(null);
       setNuevaCuenta(cuentaBlank);
     } catch (err) {
-      alert("No se pudo agregar la cuenta: " + (err.message || err));
+      alert("No se pudo guardar la cuenta: " + (err.message || err));
     }
   };
-  const eliminarCuenta = (id) => eliminarCuentaBancaria(cuentasApi, id);
+  const eliminarCuenta = (id) => { if (id === cuentaCatEditId) cancelarCuentaCat(); return eliminarCuentaBancaria(cuentasApi, id); };
 
   // Exporta las tres compañías con UNA FILA POR CUENTA BANCARIA (un proveedor
   // con dos cuentas ocupa dos renglones). Así el preparador de transacciones
@@ -25355,7 +25370,7 @@ function ProveedoresPanel({ unidad, proveedoresApi, cuentasApi, perfilesApi, lis
                   </thead>
                   <tbody>
                     {cuentasDelProveedor.map((c) => (
-                      <tr key={c.id}>
+                      <tr key={c.id} style={c.id === cuentaCatEditId ? { background: T.accentBg } : undefined}>
                         <td style={tdStyle}>{c.banco || "—"}</td>
                         <td style={tdStyle}>{c.sucursal || "—"}</td>
                         <td style={{ ...tdStyle, fontFamily: T.fontMono }}>{c.swift || "—"}</td>
@@ -25363,7 +25378,10 @@ function ProveedoresPanel({ unidad, proveedoresApi, cuentasApi, perfilesApi, lis
                         <td style={{ ...tdStyle, fontFamily: T.fontMono }}>{c.numero_cuenta || "—"}</td>
                         <td style={tdStyle}><Pill>{c.divisa || "MXP"}</Pill></td>
                         <td style={tdStyle}><UsarParaCuenta cuenta={c} cuentasApi={cuentasApi} /></td>
-                        <td style={tdStyle}><Button variant="danger" onClick={() => eliminarCuenta(c.id)}>Eliminar</Button></td>
+                        <td style={{ ...tdStyle, whiteSpace: "nowrap" }}>
+                          <Button type="button" variant="ghost" onClick={() => editarCuentaCat(c)} style={{ marginRight: 6 }}>Editar</Button>
+                          <Button variant="danger" onClick={() => eliminarCuenta(c.id)}>Eliminar</Button>
+                        </td>
                       </tr>
                     ))}
                   </tbody>
@@ -25392,8 +25410,12 @@ function ProveedoresPanel({ unidad, proveedoresApi, cuentasApi, perfilesApi, lis
                     {MONEDAS.map((m) => <option key={m}>{m}</option>)}
                   </Select>
                 </Field>
-                <Button type="button" onClick={agregarCuenta}>+ Agregar cuenta</Button>
+                <div style={{ display: "flex", gap: 6, alignItems: "flex-end" }}>
+                  <Button type="button" variant={cuentaCatEditId ? "primary" : undefined} onClick={agregarCuenta}>{cuentaCatEditId ? "Guardar cuenta" : "+ Agregar cuenta"}</Button>
+                  {cuentaCatEditId && <Button type="button" variant="ghost" onClick={cancelarCuentaCat}>Cancelar</Button>}
+                </div>
               </div>
+              {cuentaCatEditId && <div style={{ fontSize: 11.5, color: T.accent }}>Editando la cuenta resaltada. Las transacciones que la usan toman los datos nuevos.</div>}
             </div>
           ) : (
             <div style={{ fontSize: 11.5, color: T.textFaint, borderTop: `1px solid ${T.borderSoft}`, paddingTop: 16 }}>

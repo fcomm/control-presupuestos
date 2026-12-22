@@ -403,8 +403,9 @@ const uid = () => {
 // MINOR = feature nueva, PATCH = fix/ajuste menor. Se muestra en el header de
 // la app y debe ir en el nombre del archivo que se comparte (App-v1.5.0.jsx).
 // ----------------------------------------------------------------------
-const APP_VERSION = "3.114.0";
+const APP_VERSION = "3.115.0";
 const CHANGELOG = [
+  { v: "3.115.0", desc: "Transacciones: nueva columna “Cuenta bancaria” con el banco y la CLABE (o número de cuenta) a la que se paga; si no hay una elegida, avisa si el proveedor tiene cuentas sin elegir, solo trae la del documento importado o no tiene cuentas. Se muestra u oculta en Columnas." },
   { v: "3.114.0", desc: "Crear transacción desde la carpeta: también se puede leer una factura. El XML del CFDI se lee exacto; si se elige el PDF de la factura se usa su XML de la carpeta (mismo nombre) y, si no hay, el PDF se lee con IA. Precarga proveedor (RFC, o el número SAE de la carpeta), importe y desglose, moneda, folio y UUID, método y forma de pago." },
   { v: "3.113.0", desc: "Drive: el expediente deja de ser el paso intermedio de las transacciones. Lo que se adjunta espera en Supabase y, en cuanto la transacción tiene carpeta del día, se sube directo a ella (queda como archivo de la carpeta) y se borra de Supabase. Si la transacción cambia de carpeta, sus archivos se mueven en lugar de copiarse. El REG sigue en su expediente y las SMI no cambian." },
   { v: "3.112.0", desc: "Crear del día: vuelve a revisar las subcarpetas del proveedor, pero cada carpeta por separado: una compra solo usa la factura y los archivos de su propia carpeta (raíz o subcarpeta) y la transacción se liga a esa carpeta. Así una carpeta de proveedor con subcarpetas PA062248 y PA062249 da dos transacciones, y las subcarpetas SOPORTE… no se mezclan con la compra de la raíz." },
@@ -14515,6 +14516,34 @@ function TransaccionesTab({ unidad, unidades, partidas, partidasApi, transaccion
         // Se dice por qué falta: no es lo mismo un proveedor sin clave en el
         // catálogo que una transacción que ni siquiera está ligada a él.
         return <span style={{ color: T.textFaint, fontSize: 11.5 }} title={t.proveedor_id ? "El proveedor está en el catálogo pero sin ID SAE capturado" : "La transacción no está ligada al catálogo de proveedores"}>{t.proveedor_id ? "sin ID" : "—"}</span>;
+      },
+    },
+    {
+      /* v3.115.0: la cuenta a la que se paga (la elegida en la transacción). Si no hay una elegida,
+         se dice por qué: el proveedor no tiene cuentas, tiene varias y falta elegir, o solo viene la
+         del documento importado. */
+      key: "cuenta_bancaria", label: "Cuenta bancaria", corto: "Cuenta",
+      render: (t) => {
+        const c = t.cuenta_id ? cuentasApi.rows.find((x) => x.id === t.cuenta_id) : null;
+        const mono = { fontFamily: T.fontMono, fontSize: 11.5 };
+        if (c) {
+          const num = c.clabe || c.numero_cuenta || "";
+          return (
+            <span title={[c.banco, c.clabe && `CLABE ${c.clabe}`, c.numero_cuenta && `Cuenta ${c.numero_cuenta}`, c.divisa, c.swift && `SWIFT ${c.swift}`].filter(Boolean).join("\n")} style={{ lineHeight: 1.35 }}>
+              <span style={{ color: T.text }}>{c.banco || "—"}</span>
+              <span style={{ display: "block", ...mono, color: T.textDim }}>{num}{c.divisa && c.divisa !== "MXN" && c.divisa !== "MXP" ? ` · ${c.divisa}` : ""}</span>
+            </span>
+          );
+        }
+        const delProv = t.proveedor_id ? cuentasApi.rows.filter((x) => x.proveedor_id === t.proveedor_id) : [];
+        if (t.clabe_importada) return (
+          <span title="Viene del documento importado; no está elegida una cuenta del catálogo" style={{ lineHeight: 1.35 }}>
+            <span style={{ color: T.amber, fontSize: 11.5 }}>{t.banco_importado || "Sin elegir"}</span>
+            <span style={{ display: "block", ...mono, color: T.textFaint }}>{t.clabe_importada}</span>
+          </span>
+        );
+        if (delProv.length) return <span style={{ color: T.amber, fontSize: 11.5 }} title={delProv.map((x) => `${x.banco || ""} ${x.clabe || x.numero_cuenta || ""}`).join("\n")}>Sin elegir ({delProv.length})</span>;
+        return <span style={{ color: T.textFaint, fontSize: 11.5 }} title={t.proveedor_id ? "El proveedor no tiene cuentas registradas" : "La transacción no está ligada al catálogo de proveedores"}>{t.proveedor_id ? "sin cuentas" : "—"}</span>;
       },
     },
     { key: "proyecto", label: "Proyecto", render: (t) => t.proyecto || "—" },

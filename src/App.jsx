@@ -403,8 +403,9 @@ const uid = () => {
 // MINOR = feature nueva, PATCH = fix/ajuste menor. Se muestra en el header de
 // la app y debe ir en el nombre del archivo que se comparte (App-v1.5.0.jsx).
 // ----------------------------------------------------------------------
-const APP_VERSION = "3.120.0";
+const APP_VERSION = "3.121.0";
 const CHANGELOG = [
+  { v: "3.121.0", desc: "Listas de selección múltiple (como “Usar para” de las cuentas y los filtros) con más de 8 opciones: cuadro para filtrar las opciones y lista con desplazamiento." },
   { v: "3.120.0", desc: "Catálogo › Proveedores: la captura de cuentas sale de la parte fija de abajo y pasa a su propio diálogo (botón “+ Agregar cuenta” junto al título y “Editar” en cada cuenta). Se corrige que el menú “Usar para” se cortara dentro de la tabla." },
   { v: "3.119.0", desc: "Catálogo › Proveedores: el diálogo del proveedor es más ancho y la tabla de cuentas ya no parte la CLABE, el número de cuenta ni los encabezados (si no cabe, se desplaza a lo ancho)." },
   { v: "3.118.0", desc: "Catálogo › Proveedores: las cuentas bancarias ya se pueden editar (botón Editar en cada cuenta; el formulario de abajo pasa a “Guardar cuenta”). Al guardar se limpian CLABE y número a solo dígitos y avisa si la CLABE no tiene 18." },

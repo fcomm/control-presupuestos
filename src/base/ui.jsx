@@ -414,12 +414,17 @@ export function MultiSelect({ opciones, seleccionados, onChange, todosLabel, uni
   const label = seleccionados.length === 0 ? todosLabel : seleccionados.length === 1 ? String(seleccionados[0]) : `${seleccionados.length}${unidadLabel}`;
   const toggleValor = (v) => onChange(seleccionados.includes(v) ? seleccionados.filter((x) => x !== v) : [...seleccionados, v]);
   const [ancla, setAncla] = useState({ right: 0 });
+  /* v3.121.0: con más de 8 opciones el menú trae un cuadro para filtrarlas y la lista se desplaza. */
+  const [filtro, setFiltro] = useState("");
+  const conFiltro = opciones.length > 8;
+  const sinAcentos = (x) => String(x ?? "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+  const visibles = conFiltro && filtro.trim() ? opciones.filter((v) => sinAcentos(v).includes(sinAcentos(filtro.trim()))) : opciones;
 
   return (
     <div ref={ref} style={{ position: "relative" }}>
       <button
         type="button"
-        onClick={() => { setAncla(anclaMenu(ref.current)); setOpen((o) => !o); }}
+        onClick={() => { setAncla(anclaMenu(ref.current)); setFiltro(""); setOpen((o) => !o); }}
         style={{ ...inputStyle, display: "inline-flex", alignItems: "center", gap: 8, width: 150, justifyContent: "space-between", cursor: "pointer" }}
       >
         <span>{label}</span>
@@ -435,12 +440,20 @@ export function MultiSelect({ opciones, seleccionados, onChange, todosLabel, uni
             <input type="checkbox" checked={seleccionados.length === 0} onChange={() => onChange([])} />
             {todosLabel}
           </label>
-          {opciones.map((v) => (
-            <label key={v} style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12, color: T.text, padding: "5px 4px", cursor: "pointer" }}>
-              <input type="checkbox" checked={seleccionados.includes(v)} onChange={() => toggleValor(v)} />
-              {v}
-            </label>
-          ))}
+          {conFiltro && (
+            <input autoFocus value={filtro} onChange={(e) => setFiltro(e.target.value)} placeholder="Filtrar…"
+              onKeyDown={(e) => { if (e.key === "Escape") { e.stopPropagation(); if (filtro) setFiltro(""); else setOpen(false); } }}
+              style={{ ...inputStyle, width: "100%", boxSizing: "border-box", marginBottom: 6, padding: "6px 8px", fontSize: 12 }} />
+          )}
+          <div style={conFiltro ? { maxHeight: 300, overflowY: "auto" } : undefined}>
+            {visibles.map((v) => (
+              <label key={v} style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12, color: T.text, padding: "5px 4px", cursor: "pointer" }}>
+                <input type="checkbox" checked={seleccionados.includes(v)} onChange={() => toggleValor(v)} />
+                {v}
+              </label>
+            ))}
+            {!visibles.length && <div style={{ fontSize: 12, color: T.textFaint, padding: "5px 4px" }}>Sin coincidencias</div>}
+          </div>
           <Button variant="ghost" onClick={() => setOpen(false)} style={{ width: "100%", marginTop: 8 }}>Cerrar</Button>
         </div>
       )}

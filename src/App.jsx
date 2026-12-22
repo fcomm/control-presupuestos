@@ -405,8 +405,9 @@ const uid = () => {
 // MINOR = feature nueva, PATCH = fix/ajuste menor. Se muestra en el header de
 // la app y debe ir en el nombre del archivo que se comparte (App-v1.5.0.jsx).
 // ----------------------------------------------------------------------
-const APP_VERSION = "3.125.0";
+const APP_VERSION = "3.126.0";
 const CHANGELOG = [
+  { v: "3.126.0", desc: "Pagos por cuenta: la columna “Compras” pasa a “Transacciones” y cuenta las transacciones que forman el monto de cada renglón (PQ008500 con 8 facturas cuenta 8), no los folios SAE distintos." },
   { v: "3.125.0", desc: "Transacciones (y Sin vincular): Agrupar por “Folio compra SAE”, para ver juntas las transacciones de una misma compra." },
   { v: "3.124.0", desc: "Pagos por cuenta: columna “Compras” con cuántas compras (folios SAE) cubre el monto de cada renglón." },
   { v: "3.123.0", desc: "Pagos por cuenta: el proveedor va como columna de una sola tabla (con filtro de Excel), no como encabezado; con dos monedas lleva columna Moneda y un total por moneda." },
@@ -17871,11 +17872,12 @@ function ReportePagosTab({ unidad, partidas, transacciones, transaccionesApi, pr
       const ctaKey = String(f.clabe || f.numero_cuenta || "").replace(/\D/g, "") || "sin-cuenta";
       const k = [f.no_sae || f.proveedor, ctaKey, monedaNorm(f.moneda)].join("¦");
       if (!grupos.has(k)) grupos.set(k, { proveedor: f.proveedor, sae: String(f.no_sae || "").replace(/^["'\s]+|["'\s]+$/g, ""), banco: f.banco, clabe: f.clabe, cuenta: f.numero_cuenta, swift: f.swift,
-        moneda: monedaNorm(f.moneda), folios: [], monto: 0, sinCuenta: ctaKey === "sin-cuenta" });
+        moneda: monedaNorm(f.moneda), folios: [], monto: 0, n: 0, sinCuenta: ctaKey === "sin-cuenta" });
       const g = grupos.get(k);
       const fo = String(f.folio_compra_sae || "").trim();
       if (fo && !g.folios.includes(fo)) g.folios.push(fo);
       g.monto = Math.round((g.monto + (Number(f.importe) || 0)) * 100) / 100;
+      g.n += 1;
     }
     const lista = [...grupos.values()].sort((a, b) => a.moneda.localeCompare(b.moneda) || String(a.proveedor).localeCompare(String(b.proveedor)) || String(a.clabe).localeCompare(String(b.clabe)));
     const wbx = new ExcelJS.Workbook();
@@ -17884,9 +17886,9 @@ function ReportePagosTab({ unidad, partidas, transacciones, transaccionesApi, pr
        Si el día trae dos monedas, va una columna Moneda y un total por cada una. */
     const monedas = [...new Set(lista.map((g) => g.moneda))];
     const conMoneda = monedas.length > 1;
-    const cols = ["ID proveedor SAE", "Proveedor", "Folio compra SAE", "Compras", "Banco", "CLABE", "Cuenta", "SWIFT", ...(conMoneda ? ["Moneda"] : []), "Monto"];
+    const cols = ["ID proveedor SAE", "Proveedor", "Folio compra SAE", "Transacciones", "Banco", "CLABE", "Cuenta", "SWIFT", ...(conMoneda ? ["Moneda"] : []), "Monto"];
     const nCol = cols.length;
-    ws.columns = [14, 34, 22, 10, 16, 22, 16, 14, ...(conMoneda ? [9] : []), 16].map((width) => ({ width }));
+    ws.columns = [14, 34, 22, 13, 16, 22, 16, 14, ...(conMoneda ? [9] : []), 16].map((width) => ({ width }));
     const t = ws.addRow([`Pagos ${unidad} · ${fmtFecha(fechaPago)} · por proveedor y cuenta`]); t.font = { bold: true, size: 13 };
     ws.mergeCells(t.number, 1, t.number, nCol);
     ws.addRow([]);
@@ -17894,7 +17896,7 @@ function ReportePagosTab({ unidad, partidas, transacciones, transaccionesApi, pr
     h.eachCell((c) => { c.font = { bold: true, color: { argb: "FFFFFFFF" } }; c.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FF34495E" } }; c.alignment = { vertical: "middle", wrapText: true }; });
     const primera = h.number + 1;
     for (const g of lista) {
-      const r = ws.addRow([g.sae, g.proveedor, g.folios.join(", "), g.folios.length, g.banco || "", g.clabe || "", g.cuenta || "", g.swift || "", ...(conMoneda ? [g.moneda === "USD" ? "USD" : "MXN"] : []), g.monto]);
+      const r = ws.addRow([g.sae, g.proveedor, g.folios.join(", "), g.n, g.banco || "", g.clabe || "", g.cuenta || "", g.swift || "", ...(conMoneda ? [g.moneda === "USD" ? "USD" : "MXN"] : []), g.monto]);
       r.getCell(nCol).numFmt = '"$"#,##0.00';
       [6, 7].forEach((i) => { r.getCell(i).numFmt = "@"; });
       r.getCell(4).alignment = { horizontal: "center", vertical: "top" };

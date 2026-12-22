@@ -1,0 +1,5 @@
+rep('moneda: monedaNorm(f.moneda), folios: [], monto: 0, sinCuenta: ctaKey === "sin-cuenta" });','moneda: monedaNorm(f.moneda), folios: [], monto: 0, n: 0, sinCuenta: ctaKey === "sin-cuenta" });')
+rep('      g.monto = Math.round((g.monto + (Number(f.importe) || 0)) * 100) / 100;','      g.monto = Math.round((g.monto + (Number(f.importe) || 0)) * 100) / 100;\n      g.n += 1;')
+rep('"Folio compra SAE", "Compras", "Banco"','"Folio compra SAE", "Transacciones", "Banco"')
+rep('g.folios.join(", "), g.folios.length, g.banco','g.folios.join(", "), g.n, g.banco')
+rep('ws.columns = [14, 34, 22, 10, 16,','ws.columns = [14, 34, 22, 13, 16,')

@@ -403,8 +403,9 @@ const uid = () => {
 // MINOR = feature nueva, PATCH = fix/ajuste menor. Se muestra en el header de
 // la app y debe ir en el nombre del archivo que se comparte (App-v1.5.0.jsx).
 // ----------------------------------------------------------------------
-const APP_VERSION = "3.119.0";
+const APP_VERSION = "3.120.0";
 const CHANGELOG = [
+  { v: "3.120.0", desc: "Catálogo › Proveedores: la captura de cuentas sale de la parte fija de abajo y pasa a su propio diálogo (botón “+ Agregar cuenta” junto al título y “Editar” en cada cuenta). Se corrige que el menú “Usar para” se cortara dentro de la tabla." },
   { v: "3.119.0", desc: "Catálogo › Proveedores: el diálogo del proveedor es más ancho y la tabla de cuentas ya no parte la CLABE, el número de cuenta ni los encabezados (si no cabe, se desplaza a lo ancho)." },
   { v: "3.118.0", desc: "Catálogo › Proveedores: las cuentas bancarias ya se pueden editar (botón Editar en cada cuenta; el formulario de abajo pasa a “Guardar cuenta”). Al guardar se limpian CLABE y número a solo dígitos y avisa si la CLABE no tiene 18." },
   { v: "3.117.0", desc: "Usuarios y permisos: nueva columna Regiones. Un usuario con regiones elegidas (p. ej. Zona Norte) solo ve y captura transacciones cuya zona pertenece a esas regiones —QRO y las demás quedan ocultas—; las que aún no tienen zona sí las ve. Lo aplica la base de datos, no solo la pantalla." },
@@ -25108,7 +25109,7 @@ function ProveedoresPanel({ unidad, proveedoresApi, cuentasApi, perfilesApi, lis
   });
 
   const openNew = () => { setForm(blank); setEditId(null); setNuevaCuenta(cuentaBlank); setModalOpen(true); };
-  const startEdit = (p) => { setForm(p); setEditId(p.id); setNuevaCuenta(cuentaBlank); setCuentaCatEditId(null); setModalOpen(true); };
+  const startEdit = (p) => { setForm(p); setEditId(p.id); setNuevaCuenta(cuentaBlank); setCuentaCatEditId(null); setCuentaDlg(false); setModalOpen(true); };
   const closeModal = () => { setModalOpen(false); setEditId(null); setForm(blank); setNuevaCuenta(cuentaBlank); setCuentaCatEditId(null); };
   /* Antes se borraba de una: la confirmación advertía de las cuentas
      bancarias, pero no de las transacciones. Borrar un proveedor con
@@ -25175,12 +25176,14 @@ function ProveedoresPanel({ unidad, proveedoresApi, cuentasApi, perfilesApi, lis
 
   /* v3.118.0: las cuentas también se editan en el catálogo (antes solo agregar y eliminar). */
   const [cuentaCatEditId, setCuentaCatEditId] = useState(null);
+  const [cuentaDlg, setCuentaDlg] = useState(false);
+  const nuevaCuentaCat = () => { setCuentaCatEditId(null); setNuevaCuenta(cuentaBlank); setCuentaDlg(true); };
   const editarCuentaCat = (c) => {
-    setCuentaCatEditId(c.id);
+    setCuentaCatEditId(c.id); setCuentaDlg(true);
     setNuevaCuenta({ banco: c.banco || "", sucursal: c.sucursal || "", swift: c.swift || "",
       clabe: c.clabe || "", numero_cuenta: c.numero_cuenta || "", divisa: c.divisa || "MXP" });
   };
-  const cancelarCuentaCat = () => { setCuentaCatEditId(null); setNuevaCuenta(cuentaBlank); };
+  const cancelarCuentaCat = () => { setCuentaCatEditId(null); setNuevaCuenta(cuentaBlank); setCuentaDlg(false); };
   const agregarCuenta = async () => {
     if (!editId) return;
     if (!nuevaCuenta.banco.trim() && !nuevaCuenta.clabe.trim() && !nuevaCuenta.numero_cuenta.trim()) return;
@@ -25193,6 +25196,7 @@ function ProveedoresPanel({ unidad, proveedoresApi, cuentasApi, perfilesApi, lis
       else await cuentasApi.insert({ id: uid(), proveedor_id: editId, ...limpia });
       setCuentaCatEditId(null);
       setNuevaCuenta(cuentaBlank);
+      setCuentaDlg(false);
     } catch (err) {
       alert("No se pudo guardar la cuenta: " + (err.message || err));
     }
@@ -25361,18 +25365,18 @@ function ProveedoresPanel({ unidad, proveedoresApi, cuentasApi, perfilesApi, lis
 
           {editId ? (
             <div style={{ borderTop: `1px solid ${T.borderSoft}`, paddingTop: 16 }}>
-              <div style={{ fontSize: 12.5, fontWeight: 600, color: T.text, marginBottom: 10 }}>
-                Cuentas bancarias ({cuentasDelProveedor.length})
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 10 }}>
+                <span style={{ fontSize: 12.5, fontWeight: 600, color: T.text }}>Cuentas bancarias ({cuentasDelProveedor.length})</span>
+                <Button type="button" onClick={nuevaCuentaCat}>+ Agregar cuenta</Button>
               </div>
               {cuentasDelProveedor.length > 0 && (
-                <div style={{ overflowX: "auto", marginBottom: 12 }}>
-                <table style={{ ...tableStyle, marginBottom: 0 }}>
+                <table style={{ ...tableStyle, marginBottom: 12 }}>
                   <thead>
                     <tr>{["Banco","Sucursal","SWIFT","CLABE","No. Cuenta","Divisa","Usar para",""].map((h) => <th key={h} style={{ ...thStyle, whiteSpace: "nowrap" }}>{h}</th>)}</tr>
                   </thead>
                   <tbody>
                     {cuentasDelProveedor.map((c) => (
-                      <tr key={c.id} style={c.id === cuentaCatEditId ? { background: T.accentBg } : undefined}>
+                      <tr key={c.id} >
                         <td style={{ ...tdStyle, whiteSpace: "nowrap" }}>{c.banco || "—"}</td>
                         <td style={tdStyle}>{c.sucursal || "—"}</td>
                         <td style={{ ...tdStyle, fontFamily: T.fontMono, whiteSpace: "nowrap" }}>{c.swift || "—"}</td>
@@ -25388,8 +25392,9 @@ function ProveedoresPanel({ unidad, proveedoresApi, cuentasApi, perfilesApi, lis
                     ))}
                   </tbody>
                 </table>
-                </div>
               )}
+              {cuentaDlg && (
+                <Modal title={cuentaCatEditId ? "Editar cuenta bancaria" : "Nueva cuenta bancaria"} subtitle={form.nombre || ""} onClose={cancelarCuentaCat} width={720} cerrarAlHacerClicFuera={false}>
               <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 8, marginBottom: 8 }}>
                 <Field label="Banco">
                   <TextInput value={nuevaCuenta.banco} onChange={(e) => setNuevaCuenta({ ...nuevaCuenta, banco: e.target.value })} />
@@ -25401,7 +25406,7 @@ function ProveedoresPanel({ unidad, proveedoresApi, cuentasApi, perfilesApi, lis
                   <TextInput value={nuevaCuenta.swift} onChange={(e) => setNuevaCuenta({ ...nuevaCuenta, swift: e.target.value })} />
                 </Field>
               </div>
-              <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 8, alignItems: "end" }}>
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 8, alignItems: "end" }}>
                 <Field label="CLABE">
                   <TextInput value={nuevaCuenta.clabe} onChange={(e) => setNuevaCuenta({ ...nuevaCuenta, clabe: e.target.value })} placeholder="18 dígitos" />
                 </Field>
@@ -25413,12 +25418,14 @@ function ProveedoresPanel({ unidad, proveedoresApi, cuentasApi, perfilesApi, lis
                     {MONEDAS.map((m) => <option key={m}>{m}</option>)}
                   </Select>
                 </Field>
-                <div style={{ display: "flex", gap: 6, alignItems: "flex-end" }}>
-                  <Button type="button" variant={cuentaCatEditId ? "primary" : undefined} onClick={agregarCuenta}>{cuentaCatEditId ? "Guardar cuenta" : "+ Agregar cuenta"}</Button>
-                  {cuentaCatEditId && <Button type="button" variant="ghost" onClick={cancelarCuentaCat}>Cancelar</Button>}
-                </div>
               </div>
-              {cuentaCatEditId && <div style={{ fontSize: 11.5, color: T.accent }}>Editando la cuenta resaltada. Las transacciones que la usan toman los datos nuevos.</div>}
+                  {cuentaCatEditId && <div style={{ fontSize: 11.5, color: T.textDim, marginTop: 10 }}>Las transacciones que usan esta cuenta toman los datos nuevos.</div>}
+                  <div style={{ display: "flex", gap: 8, justifyContent: "flex-end", marginTop: 16 }}>
+                    <Button type="button" variant="ghost" onClick={cancelarCuentaCat}>Cancelar</Button>
+                    <Button type="button" onClick={agregarCuenta}>{cuentaCatEditId ? "Guardar cuenta" : "Agregar cuenta"}</Button>
+                  </div>
+                </Modal>
+              )}
             </div>
           ) : (
             <div style={{ fontSize: 11.5, color: T.textFaint, borderTop: `1px solid ${T.borderSoft}`, paddingTop: 16 }}>

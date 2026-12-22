@@ -403,8 +403,10 @@ const uid = () => {
 // MINOR = feature nueva, PATCH = fix/ajuste menor. Se muestra en el header de
 // la app y debe ir en el nombre del archivo que se comparte (App-v1.5.0.jsx).
 // ----------------------------------------------------------------------
-const APP_VERSION = "3.122.0";
+const APP_VERSION = "3.124.0";
 const CHANGELOG = [
+  { v: "3.124.0", desc: "Pagos por cuenta: columna “Compras” con cuántas compras (folios SAE) cubre el monto de cada renglón." },
+  { v: "3.123.0", desc: "Pagos por cuenta: el proveedor va como columna de una sola tabla (con filtro de Excel), no como encabezado; con dos monedas lleva columna Moneda y un total por moneda." },
   { v: "3.122.0", desc: "Reporte de Pagos: botón “Pagos por cuenta”, un Excel para Pagos con lo que se paga a cada cuenta de cada proveedor en el día (agrupado por proveedor y cuenta, con folios de compra SAE, ID proveedor SAE, banco, CLABE, cuenta, SWIFT y monto; total por moneda; en amarillo lo que no tiene cuenta)." },
   { v: "3.121.0", desc: "Listas de selección múltiple (como “Usar para” de las cuentas y los filtros) con más de 8 opciones: cuadro para filtrar las opciones y lista con desplazamiento." },
   { v: "3.120.0", desc: "Catálogo › Proveedores: la captura de cuentas sale de la parte fija de abajo y pasa a su propio diálogo (botón “+ Agregar cuenta” junto al título y “Editar” en cada cuenta). Se corrige que el menú “Usar para” se cortara dentro de la tabla." },
@@ -17874,34 +17876,37 @@ function ReportePagosTab({ unidad, partidas, transacciones, transaccionesApi, pr
     }
     const lista = [...grupos.values()].sort((a, b) => a.moneda.localeCompare(b.moneda) || String(a.proveedor).localeCompare(String(b.proveedor)) || String(a.clabe).localeCompare(String(b.clabe)));
     const wbx = new ExcelJS.Workbook();
-    const ws = wbx.addWorksheet("Pagos por cuenta");
-    ws.columns = [{ width: 14 }, { width: 30 }, { width: 18 }, { width: 22 }, { width: 16 }, { width: 14 }, { width: 16 }];
+    const ws = wbx.addWorksheet("Pagos por cuenta", { views: [{ state: "frozen", ySplit: 3 }] });
+    /* v3.123.0: una sola tabla con el proveedor como columna, para poder filtrarla en Excel.
+       Si el día trae dos monedas, va una columna Moneda y un total por cada una. */
+    const monedas = [...new Set(lista.map((g) => g.moneda))];
+    const conMoneda = monedas.length > 1;
+    const cols = ["ID proveedor SAE", "Proveedor", "Folio compra SAE", "Compras", "Banco", "CLABE", "Cuenta", "SWIFT", ...(conMoneda ? ["Moneda"] : []), "Monto"];
+    const nCol = cols.length;
+    ws.columns = [14, 34, 22, 10, 16, 22, 16, 14, ...(conMoneda ? [9] : []), 16].map((width) => ({ width }));
     const t = ws.addRow([`Pagos ${unidad} · ${fmtFecha(fechaPago)} · por proveedor y cuenta`]); t.font = { bold: true, size: 13 };
-    ws.mergeCells(t.number, 1, t.number, 7);
-    for (const mon of [...new Set(lista.map((g) => g.moneda))]) {
-      const deMon = lista.filter((g) => g.moneda === mon);
-      ws.addRow([]);
-      if (new Set(lista.map((g) => g.moneda)).size > 1) { const r = ws.addRow([mon === "USD" ? "Dólares (USD)" : "Pesos (MXN)"]); r.font = { bold: true }; }
-      const h = ws.addRow(["ID proveedor SAE", "Folio compra SAE", "Banco", "CLABE", "Cuenta", "SWIFT", "Monto"]);
-      h.eachCell((c) => { c.font = { bold: true, color: { argb: "FFFFFFFF" } }; c.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FF34495E" } }; c.alignment = { vertical: "middle", wrapText: true }; });
-      let prov = null;
-      for (const g of deMon) {
-        if (g.proveedor !== prov) {
-          prov = g.proveedor;
-          const p = ws.addRow([g.proveedor]); p.font = { bold: true };
-          p.eachCell((c) => { c.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FFECEEF1" } }; });
-          ws.mergeCells(p.number, 1, p.number, 7);
-        }
-        const r = ws.addRow([g.sae, g.folios.join(", "), g.banco || "", g.clabe || "", g.cuenta || "", g.swift || "", g.monto]);
-        r.getCell(7).numFmt = '"$"#,##0.00';
-        [4, 5].forEach((i) => { r.getCell(i).numFmt = "@"; });
-        r.getCell(2).alignment = { wrapText: true, vertical: "top" };
-        if (g.sinCuenta) r.eachCell((c) => { c.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FFFFF3CD" } }; });
-      }
-      const tot = ws.addRow(["", "", "", "", "", `Total ${mon === "USD" ? "USD" : "MXN"}`, deMon.reduce((s, g) => s + g.monto, 0)]);
-      tot.font = { bold: true }; tot.getCell(7).numFmt = '"$"#,##0.00';
+    ws.mergeCells(t.number, 1, t.number, nCol);
+    ws.addRow([]);
+    const h = ws.addRow(cols);
+    h.eachCell((c) => { c.font = { bold: true, color: { argb: "FFFFFFFF" } }; c.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FF34495E" } }; c.alignment = { vertical: "middle", wrapText: true }; });
+    const primera = h.number + 1;
+    for (const g of lista) {
+      const r = ws.addRow([g.sae, g.proveedor, g.folios.join(", "), g.folios.length, g.banco || "", g.clabe || "", g.cuenta || "", g.swift || "", ...(conMoneda ? [g.moneda === "USD" ? "USD" : "MXN"] : []), g.monto]);
+      r.getCell(nCol).numFmt = '"$"#,##0.00';
+      [6, 7].forEach((i) => { r.getCell(i).numFmt = "@"; });
+      r.getCell(4).alignment = { horizontal: "center", vertical: "top" };
+      r.getCell(3).alignment = { wrapText: true, vertical: "top" };
+      if (g.sinCuenta) r.eachCell((c) => { c.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FFFFF3CD" } }; });
+    }
+    const ultima = ws.lastRow.number;
+    ws.autoFilter = { from: { row: h.number, column: 1 }, to: { row: ultima, column: nCol } };
+    ws.addRow([]);
+    for (const mon of monedas) {
+      const tot = ws.addRow([...Array(nCol - 2).fill(""), `Total ${mon === "USD" ? "USD" : "MXN"}`, lista.filter((g) => g.moneda === mon).reduce((s, g) => s + g.monto, 0)]);
+      tot.font = { bold: true }; tot.getCell(nCol).numFmt = '"$"#,##0.00';
     }
     if (lista.some((g) => g.sinCuenta)) { ws.addRow([]); ws.addRow(["En amarillo: sin cuenta bancaria en la transacción."]).font = { italic: true, color: { argb: "FF8A6D00" } }; }
+    void primera;
     ws.pageSetup = { orientation: "landscape", fitToPage: true, fitToWidth: 1, fitToHeight: 0 };
     const buf = await wbx.xlsx.writeBuffer();
     descargarBlob(new Blob([buf], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }), `Pagos por cuenta - ${unidad} - ${fechaPago}.xlsx`);

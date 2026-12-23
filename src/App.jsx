@@ -405,8 +405,9 @@ const uid = () => {
 // MINOR = feature nueva, PATCH = fix/ajuste menor. Se muestra en el header de
 // la app y debe ir en el nombre del archivo que se comparte (App-v1.5.0.jsx).
 // ----------------------------------------------------------------------
-const APP_VERSION = "3.133.0";
+const APP_VERSION = "3.134.0";
 const CHANGELOG = [
+  { v: "3.134.0", desc: "Facturas: Agrupar por (hasta 3 niveles) como en el resto de la app: Contrato, Proyecto, Grupo de proyecto, Status, Cliente, Año y Mes de emisión, Moneda. Cada grupo muestra su total (sin canceladas), lo cobrado y lo por cobrar. Filtro por uno o varios contratos (incluye Sin contrato) y paginación." },
   { v: "3.133.0", desc: "Permiso “Finanzas” por usuario (Catálogo › Usuarios): sin él no se ven Dashboard, Contratos ni Facturas, y la base no entrega facturas ni contratos (reglas restrictivas). Los administradores siempre los ven; los usuarios existentes empiezan sin él. El formulario de transacción sigue pudiendo elegir contrato (solo número y status, por RPC). Requiere 91-permiso-finanzas.sql." },
   { v: "3.132.0", desc: "Vehículos › Flotilla: casilla para seleccionar vehículos (una por una o todos los que se ven desde el encabezado). Con selección aparece cuántos van, “Solo seleccionados” para ver únicamente esos y Limpiar; Exportar Excel saca solo los seleccionados, con las columnas y el agrupamiento de la vista. La selección se conserva al buscar o cambiar de pestaña." },
   { v: "3.131.0", desc: "Pagos desde PDF: el “Detalle de operación” de Pagos a Terceros (mismo banco, sin nombre del beneficiario) lee la cuenta destino como sucursal/cuenta (9041/5636279) y el concepto, y se cruza por cuenta e importe. Una sola transacción del beneficiario también se reconoce con 1 centavo de redondeo (caso: Ana Karen García Polo, 9,705.83 contra 9,705.84)." },
@@ -7281,6 +7282,17 @@ function revLeerArchivo(arrayBuffer, compania) {
    transacciones: esas son gasto, esto es ingreso. Requiere 71-facturas-emitidas.sql.
 ---------------------------------------------------------------------- */
 const STATUS_FACTURA = ["Emitida", "Pagada", "Cancelada"];
+/* v3.134.0: agrupación de Facturas, como en el resto de la app. */
+const GROUP_OPCIONES_FACTURAS = [
+  { value: "_contrato", label: "Contrato" },
+  { value: "proyecto", label: "Proyecto" },
+  { value: "_grupoProy", label: "Grupo de proyecto" },
+  { value: "status", label: "Status" },
+  { value: "cliente", label: "Cliente" },
+  { value: "_anio", label: "Año de emisión" },
+  { value: "_mes", label: "Mes de emisión" },
+  { value: "moneda", label: "Moneda" },
+];
 const TONO_STATUS_FACTURA = { Emitida: "amber", Pagada: "teal", Cancelada: "dim" };
 const facturaVacia = (unidad) => ({
   unidad, folio: "", cliente: "", proyecto: "", importe: "", moneda: "MXP",
@@ -7289,6 +7301,11 @@ const facturaVacia = (unidad) => ({
 
 function FacturasTab({ unidad, proyectos = [], soloLectura = false }) {
   const api = useCollection("facturas_emitidas", "fecha_emision", { withAudit: true });
+  const proyCatApi = useCollection("proyectos", "nombre");
+  const [groupBys, setGroupBys] = usePrefState("pref-facturas-groupbys", [], sanearGroupBys(GROUP_OPCIONES_FACTURAS));
+  const [collapsed, setCollapsed] = useState(new Set());
+  const toggleGroup = (path) => setCollapsed((prev) => alternarEnSet(prev, path));
+  const [fContratos, setFContratos] = useSessionState(`ss-facturas-contratos-${unidad}`, []);
   const contratosApiF = useCollection("contratos_cliente", "numero");
   const contratosF = contratosApiF.rows.filter((c) => c.unidad === unidad).sort((a, b) => String(a.numero).localeCompare(String(b.numero)));
   const numContrato = (id) => contratosF.find((c) => c.id === id)?.numero || "";
@@ -7321,7 +7338,11 @@ function FacturasTab({ unidad, proyectos = [], soloLectura = false }) {
   const proyectosDeFacturas = [...new Set([...proyectos, ...deUnidad.map((f) => f.proyecto).filter(Boolean)])].sort();
   const clientes = [...new Set(deUnidad.map((f) => (f.cliente || "").trim()).filter(Boolean))].sort();
   const q = buscar.trim().toLowerCase();
+  const SIN_CONTRATO = "Sin contrato";
+  const etiquetaContrato = (id) => numContrato(id) || SIN_CONTRATO;
+  const opcionesContrato = [...contratosF.map((c) => c.numero), ...(deUnidad.some((f) => !numContrato(f.contrato_id)) ? [SIN_CONTRATO] : [])];
   const filtradas = deUnidad.filter((f) => (!fStatus || f.status === fStatus) && (!fProyecto || f.proyecto === fProyecto)
+    && (!fContratos.length || fContratos.includes(etiquetaContrato(f.contrato_id)))
     && (!q || [f.folio, f.cliente, f.proyecto, f.notas, numContrato(f.contrato_id)].some((v) => String(v || "").toLowerCase().includes(q))));
   const ordenadas = sortRows(filtradas, sort, { importe: (r) => Number(r.importe) || 0 });
 
@@ -7336,6 +7357,32 @@ function FacturasTab({ unidad, proyectos = [], soloLectura = false }) {
     if (f.status === "Pagada") k.cobrado += imp; else k.porCobrar += imp;
   });
 
+  /* Agrupación: campos derivados para los grupos. Las canceladas no suman en el total del grupo. */
+  const grupoDeProyecto = (nombre) => (proyCatApi.rows.find((p) => p.unidad === unidad && p.nombre === nombre)?.grupo || "").trim();
+  const agrupadoFac = useMemo(() => (groupBys.length
+    ? agruparRows(ordenadas.map((f) => ({
+        ...f,
+        _contrato: etiquetaContrato(f.contrato_id),
+        _grupoProy: grupoDeProyecto(f.proyecto) || f.proyecto || "",
+        _anio: String(f.fecha_emision || "").slice(0, 4),
+        _mes: f.fecha_emision ? `${String(f.fecha_emision).slice(0, 7)} · ${MESES[Number(String(f.fecha_emision).slice(5, 7)) - 1] || ""}` : "",
+        _importeVig: f.status === "Cancelada" ? 0 : Number(f.importe) || 0,
+      })), groupBys, "_importeVig")
+    : null),
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  [ordenadas, groupBys, contratosF, proyCatApi.rows]);
+  const pagFac = usePaginacion("facturas", ordenadas, { agrupado: agrupadoFac, reinicio: [buscar, fStatus, fProyecto, fContratos, sort, groupBys, unidad] });
+  const infoGrupoFac = (filas) => {
+    const porCobrar = sumaGrupoPorMoneda(filas.filter((f) => f.status === "Emitida"), "importe");
+    const cobrado = sumaGrupoPorMoneda(filas.filter((f) => f.status === "Pagada"), "importe");
+    return (
+      <span style={{ fontSize: 11.5, color: T.textDim, display: "inline-flex", gap: 10, flexWrap: "wrap" }}>
+        {cobrado.length > 0 && <span>Cobrado <b style={{ color: T.teal, fontFamily: T.fontMono }}>{cobrado.map(([m, v]) => money(v, m)).join(" · ")}</b></span>}
+        {porCobrar.length > 0 && <span>Por cobrar <b style={{ color: T.amber, fontFamily: T.fontMono }}>{porCobrar.map(([m, v]) => money(v, m)).join(" · ")}</b></span>}
+      </span>
+    );
+  };
+
   const columnas = [
     { key: "folio", label: "Folio" },
     { key: "cliente", label: "Cliente" },
@@ -7347,6 +7394,33 @@ function FacturasTab({ unidad, proyectos = [], soloLectura = false }) {
     { key: "status", label: "Status" },
     { key: "_adj", label: "Archivos" },
   ];
+
+  const renderFilaFac = (f) => {
+                  const adj = adjPor[f.id] || new Set();
+                  const cancelada = f.status === "Cancelada";
+                  return (
+                    <tr key={f.id} onClick={() => setEditando(Object.fromEntries(Object.entries(f).filter(([k]) => !k.startsWith("_"))))} style={{ cursor: "pointer", opacity: cancelada ? 0.6 : 1 }}>
+                      <td style={{ ...tdStyle, fontWeight: 600, textDecoration: cancelada ? "line-through" : "none" }}>{f.folio}</td>
+                      <td style={tdStyle}>{f.cliente || "—"}</td>
+                      <td style={tdStyle}>{f.proyecto || "—"}</td>
+                      <td style={{ ...tdStyle, whiteSpace: "nowrap" }}>{numContrato(f.contrato_id) || "—"}</td>
+                      <td style={{ ...tdStyle, whiteSpace: "nowrap" }}>{fmtFecha(f.fecha_emision)}</td>
+                      <td style={{ ...tdStyle, whiteSpace: "nowrap" }}>{f.fecha_pago ? fmtFecha(f.fecha_pago) : "—"}</td>
+                      <td style={{ ...tdStyle, fontFamily: T.fontMono, whiteSpace: "nowrap", textAlign: "right" }}>
+                        {f.importe !== null && f.importe !== "" ? `${money(f.importe, f.moneda)} ${monedaNorm(f.moneda)}` : "—"}
+                      </td>
+                      <td style={tdStyle}><Pill tone={TONO_STATUS_FACTURA[f.status] || "dim"}>{f.status}</Pill></td>
+                      <td style={{ ...tdStyle, whiteSpace: "nowrap" }}>
+                        {[["factura", "PDF"], ["xml", "XML"]].map(([cat, corto]) => (
+                          <span key={cat} title={adj.has(cat) ? `${corto} adjunto` : `Falta el ${corto}`}
+                            style={{ fontSize: 10, fontFamily: T.fontMono, marginRight: 5, padding: "1px 5px", borderRadius: 4,
+                                     border: `1px solid ${adj.has(cat) ? `${T.teal}88` : T.borderSoft}`,
+                                     color: adj.has(cat) ? T.teal : T.textFaint }}>{corto}</span>
+                        ))}
+                      </td>
+                    </tr>
+                  );
+  };
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 20 }}>
@@ -7384,9 +7458,18 @@ function FacturasTab({ unidad, proyectos = [], soloLectura = false }) {
               {proyectosDeFacturas.map((p) => <option key={p}>{p}</option>)}
             </Select>
           </Field>
-          {(buscar || fStatus || fProyecto) && (
-            <Button variant="ghost" onClick={() => { setBuscar(""); setFStatus(""); setFProyecto(""); }}>Limpiar filtros</Button>
+          <Field label="Contrato" style={{ flex: "0 0 200px" }}>
+            <MultiSelect opciones={opcionesContrato} seleccionados={fContratos} onChange={setFContratos}
+              todosLabel="Todos los contratos" unidadLabel=" contratos" />
+          </Field>
+          {(buscar || fStatus || fProyecto || fContratos.length > 0) && (
+            <Button variant="ghost" onClick={() => { setBuscar(""); setFStatus(""); setFProyecto(""); setFContratos([]); }}>Limpiar filtros</Button>
           )}
+          <div style={{ flex: 1 }} />
+          <GroupByControl options={GROUP_OPCIONES_FACTURAS} value={groupBys}
+            onChange={(v) => { setGroupBys(v); setCollapsed(new Set()); }}
+            maxLevels={3} groupedTree={agrupadoFac} collapsed={collapsed} setCollapsed={setCollapsed} />
+          {groupBys.length > 0 && <Button variant="ghost" onClick={() => setCollapsed(new Set(collectGroupPaths(agrupadoFac)))}>Contraer todo</Button>}
         </div>
 
         {!api.ready ? (
@@ -7407,37 +7490,16 @@ function FacturasTab({ unidad, proyectos = [], soloLectura = false }) {
                 </tr>
               </thead>
               <tbody>
-                {ordenadas.map((f) => {
-                  const adj = adjPor[f.id] || new Set();
-                  const cancelada = f.status === "Cancelada";
-                  return (
-                    <tr key={f.id} onClick={() => setEditando({ ...f })} style={{ cursor: "pointer", opacity: cancelada ? 0.6 : 1 }}>
-                      <td style={{ ...tdStyle, fontWeight: 600, textDecoration: cancelada ? "line-through" : "none" }}>{f.folio}</td>
-                      <td style={tdStyle}>{f.cliente || "—"}</td>
-                      <td style={tdStyle}>{f.proyecto || "—"}</td>
-                      <td style={{ ...tdStyle, whiteSpace: "nowrap" }}>{numContrato(f.contrato_id) || "—"}</td>
-                      <td style={{ ...tdStyle, whiteSpace: "nowrap" }}>{fmtFecha(f.fecha_emision)}</td>
-                      <td style={{ ...tdStyle, whiteSpace: "nowrap" }}>{f.fecha_pago ? fmtFecha(f.fecha_pago) : "—"}</td>
-                      <td style={{ ...tdStyle, fontFamily: T.fontMono, whiteSpace: "nowrap", textAlign: "right" }}>
-                        {f.importe !== null && f.importe !== "" ? `${money(f.importe, f.moneda)} ${monedaNorm(f.moneda)}` : "—"}
-                      </td>
-                      <td style={tdStyle}><Pill tone={TONO_STATUS_FACTURA[f.status] || "dim"}>{f.status}</Pill></td>
-                      <td style={{ ...tdStyle, whiteSpace: "nowrap" }}>
-                        {[["factura", "PDF"], ["xml", "XML"]].map(([cat, corto]) => (
-                          <span key={cat} title={adj.has(cat) ? `${corto} adjunto` : `Falta el ${corto}`}
-                            style={{ fontSize: 10, fontFamily: T.fontMono, marginRight: 5, padding: "1px 5px", borderRadius: 4,
-                                     border: `1px solid ${adj.has(cat) ? `${T.teal}88` : T.borderSoft}`,
-                                     color: adj.has(cat) ? T.teal : T.textFaint }}>{corto}</span>
-                        ))}
-                      </td>
-                    </tr>
-                  );
-                })}
+                {groupBys.length
+                  ? buildGroupedTrs(pagFac.agrupado, "", collapsed, toggleGroup, columnas.length, 0, (f) => renderFilaFac(f),
+                      Object.fromEntries(GROUP_OPCIONES_FACTURAS.map((o) => [o.value, o.label])), { n: pagFac.offset }, null, null, null, null, infoGrupoFac)
+                  : pagFac.filas.map((f) => renderFilaFac(f))}
                 {!ordenadas.length && (
                   <tr><td colSpan={columnas.length} style={{ ...tdStyle, textAlign: "center", color: T.textFaint }}>Ninguna factura coincide con los filtros</td></tr>
                 )}
               </tbody>
             </table>
+            <Paginador pag={pagFac} etiqueta="facturas" />
           </div>
         )}
       </Panel>

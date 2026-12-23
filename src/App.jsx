@@ -405,8 +405,9 @@ const uid = () => {
 // MINOR = feature nueva, PATCH = fix/ajuste menor. Se muestra en el header de
 // la app y debe ir en el nombre del archivo que se comparte (App-v1.5.0.jsx).
 // ----------------------------------------------------------------------
-const APP_VERSION = "3.129.0";
+const APP_VERSION = "3.130.0";
 const CHANGELOG = [
+  { v: "3.130.0", desc: "Pagos desde PDF: el comprobante “Detalle de operación” de un Pago Interbancario (consulta del historial de BancaNet) ahora lee la cuenta destino (CLABE), el beneficiario, el banco y el concepto; antes solo leía importe y autorización, así que no podía ligarlo con el proveedor (caso: Irma Jiménez, aut. 472407)." },
   { v: "3.129.0", desc: "Pagos desde PDF: una transferencia que paga muchas transacciones se reconoce aunque sean más de 5: primero se prueban juntas todas las pendientes del beneficiario de una misma compra SAE o de un mismo día de pago (caso: Irma Jiménez, PQ008500, 8 facturas por 55,953.25, con 1 centavo de redondeo); la búsqueda de combinaciones llega hasta 8 cuando hay pocas pendientes." },
   { v: "3.128.0", desc: "Pagos desde PDF: si el comprobante no cuadra exacto con ninguna transacción ni suma de transacciones del beneficiario, se busca la suma más cercana (1 a 5 transacciones) con diferencia de hasta $10 (o 0.5% si es menos) y se PROPONE con la diferencia a la vista (si se pagó de más o de menos); nada se marca hasta presionar Aceptar propuesta. Sigue pudiendo elegirse otra a mano." },
   { v: "3.127.0", desc: "Pagos desde PDF: una transferencia que paga varias transacciones se reconoce aunque la suma difiera por redondeo (hasta 1 centavo por transacción); el aviso dice la diferencia. Caso: TRAN 12618 a Rosa Adriana Gómez López, 19,764.02 contra 19,764.04." },
@@ -11007,12 +11008,22 @@ function pagosDePaginaCP(toks) {
     const importeOp = importeCP(tras(/^Importe$/i));
     if (!importeOp) return [];
     const est = String(tras(/^Estatus$/i) || "").replace(/^Aplicado$/i, "Aplicada").replace(/^Aceptado$/i, "Aceptada");
+    /* v3.130.0: el mismo "Detalle de operación" de un Pago Interbancario (SPEI) sí trae la cuenta
+       destino (CLABE), el nombre del beneficiario y el concepto: se leen del texto corrido, porque
+       sus etiquetas vienen en columnas ("Cuenta Beneficiaria / Cargo  0128…  7245771"). */
+    const plano = sinAcentosCP(texto);
+    const ctaDest = (plano.match(/Cuenta Beneficiaria\s*\/\s*Cargo\s+(\d{10,18})\b/i) || [])[1] || null;
+    const benefOp = ((plano.match(/Nombre del Beneficiario\s+(.+?)\s*(?:\(Dato no|Informacion de liga|\*La consulta|$)/i) || [])[1] || "")
+      .replace(/[,/]+/g, " ").replace(/\s+/g, " ").trim() || null;
+    const conceptoOp = ((plano.match(/Concepto del Pago\s+(.+?)\s*(?:Nombre del Beneficiario|Informacion de liga|$)/i) || [])[1] || "").trim() || null;
+    const bancoOp = ((plano.match(/Institucion Beneficiaria\s*\/\s*Emisora\s+(.+?)\s*(?:Fecha y hora|Datos adicionales|$)/i) || [])[1] || "").trim() || null;
     return [{ ...base, razon_social: tras(/^Razon Social$/i) || base.razon_social, formato: "operacion", estatus: est || null,
-      autorizacion: (String(tras(/^Numero de Autorizacion$/i) || "").match(/\d+/) || [])[0] || null,
+      autorizacion: (String(tras(/^(Numero|No\.?) de Autorizacion$/i) || "").match(/\d+/) || [])[0]
+        || (plano.match(/(?:Numero|No\.?) de Autorizacion\s+(\d+)/i) || [])[1] || null,
       importe: importeOp, moneda: monedaCP(tras(/^Moneda$/i)),
-      cuenta_destino: null, banco_destino: null, beneficiario: null,
-      concepto: tras(/^Nombre de la operacion$/i), referencia: null,
-      fecha: fechaDmaCP(tras(/^Fecha de solicitud$/i)) || fechaOp }];
+      cuenta_destino: ctaDest, banco_destino: bancoOp, beneficiario: benefOp,
+      concepto: conceptoOp || tras(/^Nombre de la operacion$/i), referencia: (plano.match(/Referencia Numerica\s+(\d+)/i) || [])[1] || null,
+      fecha: fechaDmaCP(tras(/^Fecha de solicitud$/i)) || fechaDmaCP((plano.match(/Fecha y hora de envio\s+(\d{1,2}\/\d{1,2}\/\d{4})/i) || [])[1]) || fechaOp }];
   }
 
   if (!toks.some((t) => /^Detalle de Pago$/i.test(t))) return [];

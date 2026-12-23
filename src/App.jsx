@@ -405,8 +405,9 @@ const uid = () => {
 // MINOR = feature nueva, PATCH = fix/ajuste menor. Se muestra en el header de
 // la app y debe ir en el nombre del archivo que se comparte (App-v1.5.0.jsx).
 // ----------------------------------------------------------------------
-const APP_VERSION = "3.134.0";
+const APP_VERSION = "3.134.1";
 const CHANGELOG = [
+  { v: "3.134.1", desc: "Arreglo: Facturas daba el error “cannot add postgres_changes callbacks for realtime:proyectos after subscribe()” al abrir otra suscripción al catálogo de proyectos; ahora lo recibe de la app." },
   { v: "3.134.0", desc: "Facturas: Agrupar por (hasta 3 niveles) como en el resto de la app: Contrato, Proyecto, Grupo de proyecto, Status, Cliente, Año y Mes de emisión, Moneda. Cada grupo muestra su total (sin canceladas), lo cobrado y lo por cobrar. Filtro por uno o varios contratos (incluye Sin contrato) y paginación." },
   { v: "3.133.0", desc: "Permiso “Finanzas” por usuario (Catálogo › Usuarios): sin él no se ven Dashboard, Contratos ni Facturas, y la base no entrega facturas ni contratos (reglas restrictivas). Los administradores siempre los ven; los usuarios existentes empiezan sin él. El formulario de transacción sigue pudiendo elegir contrato (solo número y status, por RPC). Requiere 91-permiso-finanzas.sql." },
   { v: "3.132.0", desc: "Vehículos › Flotilla: casilla para seleccionar vehículos (una por una o todos los que se ven desde el encabezado). Con selección aparece cuántos van, “Solo seleccionados” para ver únicamente esos y Limpiar; Exportar Excel saca solo los seleccionados, con las columnas y el agrupamiento de la vista. La selección se conserva al buscar o cambiar de pestaña." },
@@ -7299,9 +7300,11 @@ const facturaVacia = (unidad) => ({
   status: "Emitida", fecha_emision: hoyLocalISO(), fecha_pago: "", notas: "",
 });
 
-function FacturasTab({ unidad, proyectos = [], soloLectura = false }) {
+function FacturasTab({ unidad, proyectos = [], proyectosCat = [], soloLectura = false }) {
   const api = useCollection("facturas_emitidas", "fecha_emision", { withAudit: true });
-  const proyCatApi = useCollection("proyectos", "nombre");
+  /* v3.134.1: el catálogo de proyectos llega por props. Abrir otra suscripción a "proyectos"
+     chocaba con la de la app ("cannot add postgres_changes callbacks … after subscribe()"). */
+  const proyCatApi = { rows: proyectosCat };
   const [groupBys, setGroupBys] = usePrefState("pref-facturas-groupbys", [], sanearGroupBys(GROUP_OPCIONES_FACTURAS));
   const [collapsed, setCollapsed] = useState(new Set());
   const toggleGroup = (path) => setCollapsed((prev) => alternarEnSet(prev, path));
@@ -28601,7 +28604,8 @@ function AppPrincipal() {
             proyectosUnidad={unidades[unidad]?.proyectos || []}
             proyectos={proyectosApi.rows.filter((p) => p.unidad === unidad || !p.unidad).map((p) => p.nombre).sort()} />}
           {tab === "facturas" && verFinanzas && <FacturasTab unidad={unidad} soloLectura={soloLectura}
-            proyectos={proyectosApi.rows.filter((p) => p.unidad === unidad || !p.unidad).map((p) => p.nombre).sort()} />}
+            proyectos={proyectosApi.rows.filter((p) => p.unidad === unidad || !p.unidad).map((p) => p.nombre).sort()}
+            proyectosCat={proyectosApi.rows} />}
           {tab === "herramientas" && <HerramientasTab />}
           {tab === "revision" && miPerfil?.es_admin && <RevisionComprasTab unidad={unidad} />}
           {tab === "catalogo" && <CatalogoTab key={catalogoVersion} listasSat={listasSat} unidad={unidad} unidades={unidades} proyectosApi={proyectosApi} zonasApi={zonasApi} rubrosApi={rubrosApi} categoriasApi={categoriasApi} partidas={partidas} transacciones={transacciones} proveedoresApi={proveedoresApi} cuentasApi={cuentasApi} perfilesApi={perfilesApi} esAdmin={!!miPerfil?.es_admin} session={session} />}

@@ -405,8 +405,9 @@ const uid = () => {
 // MINOR = feature nueva, PATCH = fix/ajuste menor. Se muestra en el header de
 // la app y debe ir en el nombre del archivo que se comparte (App-v1.5.0.jsx).
 // ----------------------------------------------------------------------
-const APP_VERSION = "3.132.0";
+const APP_VERSION = "3.133.0";
 const CHANGELOG = [
+  { v: "3.133.0", desc: "Permiso “Finanzas” por usuario (Catálogo › Usuarios): sin él no se ven Dashboard, Contratos ni Facturas, y la base no entrega facturas ni contratos (reglas restrictivas). Los administradores siempre los ven; los usuarios existentes empiezan sin él. El formulario de transacción sigue pudiendo elegir contrato (solo número y status, por RPC). Requiere 91-permiso-finanzas.sql." },
   { v: "3.132.0", desc: "Vehículos › Flotilla: casilla para seleccionar vehículos (una por una o todos los que se ven desde el encabezado). Con selección aparece cuántos van, “Solo seleccionados” para ver únicamente esos y Limpiar; Exportar Excel saca solo los seleccionados, con las columnas y el agrupamiento de la vista. La selección se conserva al buscar o cambiar de pestaña." },
   { v: "3.131.0", desc: "Pagos desde PDF: el “Detalle de operación” de Pagos a Terceros (mismo banco, sin nombre del beneficiario) lee la cuenta destino como sucursal/cuenta (9041/5636279) y el concepto, y se cruza por cuenta e importe. Una sola transacción del beneficiario también se reconoce con 1 centavo de redondeo (caso: Ana Karen García Polo, 9,705.83 contra 9,705.84)." },
   { v: "3.130.0", desc: "Pagos desde PDF: el comprobante “Detalle de operación” de un Pago Interbancario (consulta del historial de BancaNet) ahora lee la cuenta destino (CLABE), el beneficiario, el banco y el concepto; antes solo leía importe y autorización, así que no podía ligarlo con el proveedor (caso: Irma Jiménez, aut. 472407)." },
@@ -14233,7 +14234,8 @@ function TransaccionesTab({ unidad, unidades, partidas, partidasApi, transaccion
   const [contratosCliente, setContratosCliente] = useState([]);
   useEffect(() => {
     let vivo = true;
-    supabase.from("contratos_cliente").select("id, numero, unidad, status").eq("unidad", unidad).order("numero")
+    // v3.133.0: por RPC (solo número y status), para que funcione también sin el permiso de finanzas.
+    supabase.rpc("contratos_para_transaccion", { p_unidad: unidad })
       .then(({ data }) => { if (vivo) setContratosCliente(data || []); });
     return () => { vivo = false; };
   }, [unidad]);
@@ -24682,6 +24684,18 @@ function UsuariosPanel({ perfilesApi, session }) {
       setAviso({ tono: "red", texto: "No se pudieron guardar las regiones: " + (err.message || err) });
     } finally { setGuardando(null); }
   };
+  /* v3.133.0: permiso "Ver finanzas" (Dashboard, Contratos y Facturas). Lo aplica la base. */
+  const guardarFinanzas = async (p, valor) => {
+    setAviso(null); setGuardando(p.id);
+    try {
+      const { error } = await supabase.rpc("admin_guardar_finanzas", { p_usuario: String(p.id), p_valor: valor });
+      if (error) throw error;
+      setEditados((e) => ({ ...e, [p.id]: { ...(e[p.id] || {}), ve_finanzas: valor } }));
+      setAviso({ tono: "teal", texto: `${p.nombre || p.email}: ${valor ? "ya puede ver" : "ya no ve"} Dashboard, Contratos y Facturas. Se aplica la próxima vez que recargue la página.` });
+    } catch (err) {
+      setAviso({ tono: "red", texto: "No se pudo guardar el permiso de finanzas: " + (err.message || err) });
+    } finally { setGuardando(null); }
+  };
   const nivelVisto = (p, u) => borrador[p.id]?.[u] ?? nivelDe(p, u);
   const cambiado = (p) => UNIDAD_KEYS.some((u) => nivelVisto(p, u) !== nivelDe(p, u));
 
@@ -24729,6 +24743,7 @@ function UsuariosPanel({ perfilesApi, session }) {
               <th style={{ padding: "8px 10px" }}>Usuario</th>
               {UNIDAD_KEYS.map((u) => <th key={u} style={{ padding: "8px 10px" }}>{u}</th>)}
               <th style={{ padding: "8px 10px" }} title="Transacciones que ve, por región de su zona. Vacío = todas.">Regiones</th>
+              <th style={{ padding: "8px 10px", textAlign: "center" }} title="Puede ver Dashboard, Contratos y Facturas">Finanzas</th>
               <th style={{ padding: "8px 10px" }} />
             </tr>
           </thead>
@@ -24761,6 +24776,13 @@ function UsuariosPanel({ perfilesApi, session }) {
                     : <MultiSelect opciones={regionesCat} seleccionados={p.regiones_permitidas || []} todosLabel="Todas las regiones" unidadLabel=" regiones"
                         onChange={(v) => guardarRegiones(p, v)} />}
                 </td>
+                <td style={{ padding: "8px 10px", textAlign: "center" }}>
+                  {p.es_admin
+                    ? <span style={{ fontSize: 11.5, color: T.textFaint }}>Sí (admin)</span>
+                    : <input type="checkbox" checked={!!p.ve_finanzas} disabled={guardando === p.id}
+                        title="Ver Dashboard, Contratos y Facturas" style={{ cursor: "pointer" }}
+                        onChange={(e) => guardarFinanzas(p, e.target.checked)} />}
+                </td>
                 <td style={{ padding: "8px 10px", whiteSpace: "nowrap" }}>
                   {cambiado(p) && (
                     <>
@@ -24788,6 +24810,7 @@ function UsuariosPanel({ perfilesApi, session }) {
       <div style={{ fontSize: 11.5, color: T.textFaint, marginTop: 12, lineHeight: 1.6 }}>
         Quién es administrador se asigna en Supabase. Los usuarios nuevos entran con Edición total en las tres compañías.
         Regiones: un usuario con regiones elegidas solo ve (y solo puede capturar) transacciones cuya zona es de esas regiones; las que aún no tienen zona sí las ve. Los administradores ven todo.
+        <br />Finanzas: sin esta casilla el usuario no ve Dashboard, Contratos ni Facturas (la base tampoco le entrega facturas ni contratos). Los administradores siempre los ven.
       </div>
     </Panel>
   );
@@ -28242,6 +28265,9 @@ function AppPrincipal() {
     ? miPerfil.unidades_permitidas
     : UNIDAD_KEYS;
   const soloLectura = soloLecturaEn(miPerfil, unidad);
+  /* v3.133.0: Dashboard, Contratos y Facturas solo con el permiso "Ver finanzas" (o admin).
+     La base también lo hace cumplir (reglas restrictivas en facturas y contratos). */
+  const verFinanzas = !!(miPerfil?.es_admin || miPerfil?.ve_finanzas);
 
   /* Indicador en la pestaña Solicitudes: cuántas SMI de la compañía están en
      Entrada, sin que nadie las haya tomado. Se consulta solo el conteo (no
@@ -28341,7 +28367,7 @@ function AppPrincipal() {
   const ready = proyectosApi.ready && partidasApi.ready && transaccionesApi.ready;
 
   const TABS = [
-    { id: "dashboard", label: "Dashboard" },
+    ...(verFinanzas ? [{ id: "dashboard", label: "Dashboard" }] : []),
     { id: "partidas", label: "Partidas" },
     { id: "transacciones", label: "Transacciones" },
     // "Reporte de Pagos" vive ahora en Transacciones › Importar / Exportar.
@@ -28350,13 +28376,16 @@ function AppPrincipal() {
        sus entradas, ids "reporte-direccion" y "reportes-direccion". */
     { id: "vehiculos", label: "Vehículos" },
     { id: "solicitudes", label: "Solicitudes" },
-    { id: "contratos", label: "Contratos" },
-    { id: "facturas", label: "Facturas" },
+    ...(verFinanzas ? [{ id: "contratos", label: "Contratos" }, { id: "facturas", label: "Facturas" }] : []),
     { id: "herramientas", label: "Herramientas" },
     { id: "catalogo", label: "Catálogo" },
     // Temporal (v3.11.0): revisión de compras de Aspel, solo administradores.
     ...(miPerfil?.es_admin ? [{ id: "revision", label: "Revisión" }] : []),
   ];
+
+  // Sin permiso de finanzas, la pestaña inicial (Dashboard) no existe: se abre Partidas.
+  const tabValida = TABS.some((t) => t.id === tab) || !miPerfil;
+  useEffect(() => { if (!tabValida) setTab("partidas"); }, [tabValida]);
 
   if (session === undefined) {
     return (
@@ -28487,7 +28516,7 @@ function AppPrincipal() {
         <div style={{ color: T.textDim, fontSize: 13 }}>Cargando datos compartidos…</div>
       ) : (
         <>
-          {tab === "dashboard" && <Dashboard unidad={unidad} unidades={unidades} partidas={partidas} transacciones={transaccionesVigentes} proveedores={proveedoresApi.rows} listasSat={listasSat} />}
+          {tab === "dashboard" && verFinanzas && <Dashboard unidad={unidad} unidades={unidades} partidas={partidas} transacciones={transaccionesVigentes} proveedores={proveedoresApi.rows} listasSat={listasSat} />}
           {tab === "partidas" && <PartidasTab zonas={zonas} gruposZona={gruposZona} unidad={unidad} unidades={unidades} partidas={partidas} partidasApi={partidasApi} perfilesApi={perfilesApi} transacciones={transaccionesVigentes} transaccionesApi={transaccionesApi} proveedoresApi={proveedoresApi} cuentasApi={cuentasApi} onCrearTransaccion={(seed) => { setSeedTransaccion(seed); setTab("transacciones"); }} />}
           {tab === "transacciones" && <TransaccionesTab esAdmin={!!miPerfil?.es_admin} zonas={zonas} gruposZona={gruposZona} unidad={unidad} unidades={unidades} partidas={partidas} partidasApi={partidasApi} transacciones={transacciones} transaccionesApi={transaccionesApi} proveedoresApi={proveedoresApi} cuentasApi={cuentasApi} perfilesApi={perfilesApi} notasApi={notasApi} session={session} listasSat={listasSat} seedTransaccion={seedTransaccion} onSeedConsumido={() => setSeedTransaccion(null)} />}
           {tab === "reporte" && <ReportePagosTab listasSat={listasSat} gruposZona={gruposZona} unidad={unidad} partidas={partidas} transacciones={transaccionesVigentes} transaccionesApi={transaccionesApi} proveedoresApi={proveedoresApi} cuentasApi={cuentasApi} />}
@@ -28505,11 +28534,11 @@ function AppPrincipal() {
             />
           )}
           {tab === "solicitudes" && <SolicitudesTab onConvertir={(seed) => { setSeedTransaccion(seed); setTab("transacciones"); }} unidad={unidad} session={session} unidades={unidades} proyectos={proyectosApi.rows.filter((p) => p.unidad === unidad || !p.unidad).map((p) => p.nombre).sort()} zonas={zonas.map((z) => (typeof z === "string" ? z : z.nombre))} />}
-          {tab === "contratos" && <ContratosClienteTab unidad={unidad} soloLectura={soloLectura}
+          {tab === "contratos" && verFinanzas && <ContratosClienteTab unidad={unidad} soloLectura={soloLectura}
             transacciones={transacciones} transaccionesApi={transaccionesApi} partidas={partidas}
             proyectosUnidad={unidades[unidad]?.proyectos || []}
             proyectos={proyectosApi.rows.filter((p) => p.unidad === unidad || !p.unidad).map((p) => p.nombre).sort()} />}
-          {tab === "facturas" && <FacturasTab unidad={unidad} soloLectura={soloLectura}
+          {tab === "facturas" && verFinanzas && <FacturasTab unidad={unidad} soloLectura={soloLectura}
             proyectos={proyectosApi.rows.filter((p) => p.unidad === unidad || !p.unidad).map((p) => p.nombre).sort()} />}
           {tab === "herramientas" && <HerramientasTab />}
           {tab === "revision" && miPerfil?.es_admin && <RevisionComprasTab unidad={unidad} />}

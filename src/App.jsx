@@ -405,8 +405,9 @@ const uid = () => {
 // MINOR = feature nueva, PATCH = fix/ajuste menor. Se muestra en el header de
 // la app y debe ir en el nombre del archivo que se comparte (App-v1.5.0.jsx).
 // ----------------------------------------------------------------------
-const APP_VERSION = "3.130.0";
+const APP_VERSION = "3.131.0";
 const CHANGELOG = [
+  { v: "3.131.0", desc: "Pagos desde PDF: el “Detalle de operación” de Pagos a Terceros (mismo banco, sin nombre del beneficiario) lee la cuenta destino como sucursal/cuenta (9041/5636279) y el concepto, y se cruza por cuenta e importe. Una sola transacción del beneficiario también se reconoce con 1 centavo de redondeo (caso: Ana Karen García Polo, 9,705.83 contra 9,705.84)." },
   { v: "3.130.0", desc: "Pagos desde PDF: el comprobante “Detalle de operación” de un Pago Interbancario (consulta del historial de BancaNet) ahora lee la cuenta destino (CLABE), el beneficiario, el banco y el concepto; antes solo leía importe y autorización, así que no podía ligarlo con el proveedor (caso: Irma Jiménez, aut. 472407)." },
   { v: "3.129.0", desc: "Pagos desde PDF: una transferencia que paga muchas transacciones se reconoce aunque sean más de 5: primero se prueban juntas todas las pendientes del beneficiario de una misma compra SAE o de un mismo día de pago (caso: Irma Jiménez, PQ008500, 8 facturas por 55,953.25, con 1 centavo de redondeo); la búsqueda de combinaciones llega hasta 8 cuando hay pocas pendientes." },
   { v: "3.128.0", desc: "Pagos desde PDF: si el comprobante no cuadra exacto con ninguna transacción ni suma de transacciones del beneficiario, se busca la suma más cercana (1 a 5 transacciones) con diferencia de hasta $10 (o 0.5% si es menos) y se PROPONE con la diferencia a la vista (si se pagó de más o de menos); nada se marca hasta presionar Aceptar propuesta. Sigue pudiendo elegirse otra a mano." },
@@ -11012,10 +11013,15 @@ function pagosDePaginaCP(toks) {
        destino (CLABE), el nombre del beneficiario y el concepto: se leen del texto corrido, porque
        sus etiquetas vienen en columnas ("Cuenta Beneficiaria / Cargo  0128…  7245771"). */
     const plano = sinAcentosCP(texto);
-    const ctaDest = (plano.match(/Cuenta Beneficiaria\s*\/\s*Cargo\s+(\d{10,18})\b/i) || [])[1] || null;
+    /* v3.131.0: en "Pagos a Terceros" (mismo banco) la cuenta destino viene como Sucursal / Cuenta
+       en dos columnas (destino primero): "Sucursal 9041 213 Cuenta 5636279 7245771" → 9041/5636279. */
+    const sucCtaOp = plano.match(/\bSucursal\s+(\d{1,4})\s+\d{1,4}\s+Cuenta\s+(\d{4,11})\b/i);
+    const ctaDest = (plano.match(/Cuenta Beneficiaria\s*\/\s*Cargo\s+(\d{10,18})\b/i) || [])[1]
+      || (sucCtaOp ? `${sucCtaOp[1]}/${sucCtaOp[2]}` : null);
     const benefOp = ((plano.match(/Nombre del Beneficiario\s+(.+?)\s*(?:\(Dato no|Informacion de liga|\*La consulta|$)/i) || [])[1] || "")
       .replace(/[,/]+/g, " ").replace(/\s+/g, " ").trim() || null;
-    const conceptoOp = ((plano.match(/Concepto del Pago\s+(.+?)\s*(?:Nombre del Beneficiario|Informacion de liga|$)/i) || [])[1] || "").trim() || null;
+    const conceptoOp = ((plano.match(/Concepto del Pago\s+(.+?)\s*(?:Nombre del Beneficiario|Informacion de liga|$)/i) || [])[1] || "").trim()
+      || tras(/^Concepto$/i) || null;
     const bancoOp = ((plano.match(/Institucion Beneficiaria\s*\/\s*Emisora\s+(.+?)\s*(?:Fecha y hora|Datos adicionales|$)/i) || [])[1] || "").trim() || null;
     return [{ ...base, razon_social: tras(/^Razon Social$/i) || base.razon_social, formato: "operacion", estatus: est || null,
       autorizacion: (String(tras(/^(Numero|No\.?) de Autorizacion$/i) || "").match(/\d+/) || [])[0]
@@ -11181,7 +11187,7 @@ function reconocerPagosCP(pagos, { unidad, transacciones, cuentas, proveedores, 
        beneficiario (por cuenta o nombre) que sume exacto el importe. Solo si hay UNA. */
     if (!pend.length) {
       const delBenef = vigentes.filter((t) => !usados.has(t.id) && t.status !== "Pagado" && mismaMoneda(t.moneda, p.moneda)
-        && r2(t.importe) > 0 && r2(t.importe) < p.importe
+        && r2(t.importe) > 0 && Math.round(r2(t.importe) * 100) <= Math.round(p.importe * 100) + 8
         && (cuentaCoincideCP(p.cuenta_destino, ctasDe(t))
           || Math.max(nombreCoincideCP(p.beneficiario, t.proveedor), nombreCoincideCP(p.beneficiario, provPorId.get(t.proveedor_id)?.nombre)) >= 0.6))
         .sort((a, b) => r2(b.importe) - r2(a.importe));
@@ -11200,7 +11206,7 @@ function reconocerPagosCP(pagos, { unidad, transacciones, cuentas, proveedores, 
         }
         const cuadran = new Map();
         for (const xs of grupos.values()) {
-          if (xs.length < 2) continue;
+          // v3.131.0: también de una sola transacción (cuenta o nombre + importe con 1 centavo de redondeo).
           const suma = xs.reduce((s, t) => s + Math.round(r2(t.importe) * 100), 0);
           if (Math.abs(suma - meta) <= xs.length) cuadran.set(xs.map((t) => t.id).sort().join(","), xs);
         }
@@ -11208,7 +11214,8 @@ function reconocerPagosCP(pagos, { unidad, transacciones, cuentas, proveedores, 
           const ts = [...cuadran.values()][0].sort((a, b) => String(a.folio_transaccion).localeCompare(String(b.folio_transaccion)));
           const difC = ts.reduce((s, t) => s + Math.round(r2(t.importe) * 100), 0) - meta;
           r.estado = "pagar"; r.t = ts[0]; r.ts = ts;
-          r.por = `suma de ${ts.length} transacciones del mismo beneficiario` + (difC ? ` (diferencia de redondeo de ${(Math.abs(difC) / 100).toFixed(2)})` : "");
+          r.por = (ts.length === 1 ? "importe y beneficiario" : `suma de ${ts.length} transacciones del mismo beneficiario`)
+            + (difC ? ` (diferencia de redondeo de ${(Math.abs(difC) / 100).toFixed(2)})` : "");
           ts.forEach((t) => usados.add(t.id)); continue;
         }
       }

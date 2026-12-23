@@ -405,8 +405,9 @@ const uid = () => {
 // MINOR = feature nueva, PATCH = fix/ajuste menor. Se muestra en el header de
 // la app y debe ir en el nombre del archivo que se comparte (App-v1.5.0.jsx).
 // ----------------------------------------------------------------------
-const APP_VERSION = "3.134.1";
+const APP_VERSION = "3.135.0";
 const CHANGELOG = [
+  { v: "3.135.0", desc: "Dashboard de contratos: selector MXN / USD. Por omisión se ve en pesos cuando todos los contratos de la compañía son en pesos (como CTM), así que el Facturado cuadra directo con la sección Facturas; en USD convierte con el TC Para pagos de cada fecha, como antes. Aplica al resumen y al tablero de cada contrato." },
   { v: "3.134.1", desc: "Arreglo: Facturas daba el error “cannot add postgres_changes callbacks for realtime:proyectos after subscribe()” al abrir otra suscripción al catálogo de proyectos; ahora lo recibe de la app." },
   { v: "3.134.0", desc: "Facturas: Agrupar por (hasta 3 niveles) como en el resto de la app: Contrato, Proyecto, Grupo de proyecto, Status, Cliente, Año y Mes de emisión, Moneda. Cada grupo muestra su total (sin canceladas), lo cobrado y lo por cobrar. Filtro por uno o varios contratos (incluye Sin contrato) y paginación." },
   { v: "3.133.0", desc: "Permiso “Finanzas” por usuario (Catálogo › Usuarios): sin él no se ven Dashboard, Contratos ni Facturas, y la base no entrega facturas ni contratos (reglas restrictivas). Los administradores siempre los ven; los usuarios existentes empiezan sin él. El formulario de transacción sigue pudiendo elegir contrato (solo número y status, por RPC). Requiere 91-permiso-finanzas.sql." },
@@ -5380,6 +5381,18 @@ function useSerieTCCompleta() {
   return serie;
 }
 
+/* v3.135.0: convierte a la moneda en que se ve el Dashboard de contratos (MXP o USD).
+   Devuelve { usd, aprox } (usd = el valor ya convertido, en la moneda destino). */
+function aMonedaCT(importe, moneda, fecha, serie, destino) {
+  if (destino !== "MXP") return aUSDCT(importe, moneda, fecha, serie);
+  const n = Number(importe) || 0;
+  if (monedaNorm(moneda) !== "USD" || !n) return { usd: n, aprox: false };
+  if (!serie?.length) return { usd: 0, aprox: true };
+  const tc = tcDOF(serie, fecha);
+  const valor = tc ? tc.valor : Number(serie[0].valor);
+  return { usd: n * valor, aprox: !tc || !fecha };
+}
+
 /* Convierte a USD. Devuelve { usd, aprox } — aprox: no había TC para esa fecha. */
 function aUSDCT(importe, moneda, fecha, serie) {
   const n = Number(importe) || 0;
@@ -5410,8 +5423,12 @@ function DashboardContratos({ unidad, unidades = {}, partidas, transacciones }) 
   const [rangoSel, setRangoSel] = useState(null);
   // v3.30.0: una subpestaña por contrato, además del resumen de todos.
   const [selCt, setSelCt] = useSessionState(`ss-dash-contrato-${unidad}`, "resumen");
+  const [monVista, setMonVista] = useSessionState(`ss-dash-contrato-moneda-${unidad}`, null);
 
   const contratos = contratosApi.rows.filter((c) => c.unidad === unidad);
+  /* v3.135.0: moneda en que se ve el tablero. Por omisión, pesos si todos los contratos son en pesos. */
+  const monV = monVista || (contratos.length && contratos.every((c) => monedaNorm(c.moneda) === "MXP") ? "MXP" : "USD");
+  const usd = (n) => money(n, monV);
   const idsContrato = new Set(contratos.map((c) => c.id));
   const partidaPorId = useMemo(() => new Map(partidas.map((p) => [p.id, p])), [partidas]);
   const transU = transacciones.filter((t) => t.unidad_detectada === unidad && !estaCancelada(t));
@@ -5451,7 +5468,7 @@ function DashboardContratos({ unidad, unidades = {}, partidas, transacciones }) 
   }
 
   let aprox = 0;
-  const conv = (imp, mon, fecha) => { const r = aUSDCT(imp, mon, fecha, serie); if (r.aprox && Number(imp)) aprox++; return r.usd; };
+  const conv = (imp, mon, fecha) => { const r = aMonedaCT(imp, mon, fecha, serie, monV); if (r.aprox && Number(imp)) aprox++; return r.usd; };
   const filas = contratos.map((c) => {
     const e = estadoContrato(c, modsApi.rows);
     const fs = factPor.get(c.id) || [];
@@ -5509,9 +5526,24 @@ function DashboardContratos({ unidad, unidades = {}, partidas, transacciones }) 
     </div>
   );
 
+  const selectorMoneda = (
+    <div style={{ display: "flex", gap: 2, background: T.panel, border: `1px solid ${T.border}`, borderRadius: 8, padding: 3 }}
+      title="Moneda en que se ven los montos del tablero. Lo que está en la otra moneda se convierte con el TC Para pagos de Banxico de la fecha de cada movimiento.">
+      {[["MXP", "MXN"], ["USD", "USD"]].map(([v, l]) => (
+        <button key={v} onClick={() => setMonVista(v)}
+          style={{ padding: "6px 12px", borderRadius: 6, border: "none", cursor: "pointer", fontSize: 12, fontWeight: 600, fontFamily: T.fontUI,
+                   background: monV === v ? T.accent : "transparent", color: monV === v ? T.onAccent : T.textDim }}>{l}</button>
+      ))}
+    </div>
+  );
+
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 20 }}>
-      {barraPestanas}
+      <div style={{ display: "flex", gap: 10, alignItems: "flex-start", flexWrap: "wrap" }}>
+        {barraPestanas}
+        <div style={{ flex: 1 }} />
+        {selectorMoneda}
+      </div>
       {limites && (
         <BarraPeriodo>
           <RangoSlider min={limites.min} max={limites.max} desde={desde} hasta={hasta} etiqueta={etiquetaMesCorta}
@@ -5519,10 +5551,10 @@ function DashboardContratos({ unidad, unidades = {}, partidas, transacciones }) 
             onChange={(a, b) => setRangoSel([a, b])} onTodo={() => setRangoSel(null)} />
         </BarraPeriodo>
       )}
-      {sel ? <VistaContratoDash key={sel.c.id} r={sel} conv={conv} mesGasto={mesGasto} partidaPorId={partidaPorId} enRango={enRango} desde={desde} hasta={hasta} limites={limites} mods={modsApi.rows} />
+      {sel ? <VistaContratoDash key={sel.c.id} r={sel} conv={conv} monV={monV} mesGasto={mesGasto} partidaPorId={partidaPorId} enRango={enRango} desde={desde} hasta={hasta} limites={limites} mods={modsApi.rows} />
         : <>
       <Panel title={`Contratos con clientes — ${unidad}`}
-        subtitle={`Todo en USD: lo que está en pesos se convierte con el TC Para pagos de Banxico de la fecha de cada movimiento. Los gastos de los proyectos del contrato cuentan solos, con su parte de los prorrateados.${aprox ? ` ${aprox} movimiento(s) son anteriores al primer TC disponible y usan ese: son aproximados.` : ""}`}>
+        subtitle={`Todo en ${monV === "MXP" ? "pesos" : "USD"}: lo que está en ${monV === "MXP" ? "dólares" : "pesos"} se convierte con el TC Para pagos de Banxico de la fecha de cada movimiento. Los gastos de los proyectos del contrato cuentan solos, con su parte de los prorrateados.${aprox ? ` ${aprox} movimiento(s) son anteriores al primer TC disponible y usan ese: son aproximados.` : ""}`}>
         <div style={{ display: "flex", gap: 12, flexWrap: "wrap", marginBottom: 12 }}>
           <KpiCard label="Monto de contratos vigentes" value={usd(tot.montoVigentes)} />
           <KpiCard label="Facturado" value={usd(tot.facturado)} accent={T.accent} />
@@ -5537,7 +5569,7 @@ function DashboardContratos({ unidad, unidades = {}, partidas, transacciones }) 
         </div>
       </Panel>
 
-      <Panel title="Por contrato" subtitle="Montos en USD. Las barras: facturado contra el monto del contrato, cobrado contra lo facturado y gasto pagado contra lo cobrado.">
+      <Panel title="Por contrato" subtitle={`Montos en ${monV === "MXP" ? "MXN" : "USD"}. Las barras: facturado contra el monto del contrato, cobrado contra lo facturado y gasto pagado contra lo cobrado.`}>
         <div style={{ overflowX: "auto" }}>
           <table style={tableStyle}>
             <thead><tr>
@@ -5608,7 +5640,7 @@ function DashboardContratos({ unidad, unidades = {}, partidas, transacciones }) 
 
 /* Tablero de UN contrato (v3.30.0), en su subpestaña de Dashboard > Contratos.
    Mismas reglas que el resumen: todo en USD y el periodo de la barra. */
-function VistaContratoDash({ r, conv, mesGasto, partidaPorId, enRango, desde, hasta, limites, mods }) {
+function VistaContratoDash({ r, conv, monV = "USD", mesGasto, partidaPorId, enRango, desde, hasta, limites, mods }) {
   const { c, e } = r;
   const mon = monedaNorm(c.moneda);
   const pctDe = (a, b) => (b > 0 ? `${Math.round((a / b) * 100)} %` : "—");
@@ -5686,19 +5718,19 @@ function VistaContratoDash({ r, conv, mesGasto, partidaPorId, enRango, desde, ha
       <Panel title={`Contrato ${c.numero}`}
         subtitle={[c.cliente, proyectosDeContrato(c).join(", "), c.objeto].filter(Boolean).join(" · ")}
         right={<div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap", justifyContent: "flex-end" }}>
-          <label title={`Gastos con proyecto Todos o <Grupo> Gral: al contrato le toca la parte de sus proyectos según los % del Catálogo. ${nProrrateo} gasto(s) del contrato son así: ${money(pr.comprometido, "USD")} comprometido y ${money(pr.pagado, "USD")} pagado en el periodo.`}
+          <label title={`Gastos con proyecto Todos o <Grupo> Gral: al contrato le toca la parte de sus proyectos según los % del Catálogo. ${nProrrateo} gasto(s) del contrato son así: ${money(pr.comprometido, monV)} comprometido y ${money(pr.pagado, monV)} pagado en el periodo.`}
             style={{ display: "flex", alignItems: "center", gap: 7, fontSize: 12, color: T.textDim, cursor: "pointer",
                      padding: "4px 10px", borderRadius: 999, border: `1px solid ${conProrrateo ? T.accent : T.border}` }}>
             <input type="checkbox" checked={conProrrateo} onChange={(ev) => setConProrrateo(ev.target.checked)} />
             Incluir gastos prorrateados (Todos)
-            <span style={{ fontSize: 10.5, color: T.textFaint, fontFamily: T.fontMono }}>{nProrrateo ? `${money(pr.comprometido, "USD")}` : "ninguno"}</span>
+            <span style={{ fontSize: 10.5, color: T.textFaint, fontFamily: T.fontMono }}>{nProrrateo ? `${money(pr.comprometido, monV)}` : "ninguno"}</span>
           </label>
           <Pill tone={TONO_STATUS_CONTRATO[c.status] || "dim"}>{c.status}</Pill>
         </div>}>
         <div style={{ display: "flex", gap: 22, flexWrap: "wrap", fontSize: 12.5, marginBottom: 14 }}>
           <div><span style={{ color: T.textFaint }}>Monto: </span>
             {e.monto !== (Number(c.monto_original) || 0) && <span style={{ color: T.textFaint }}>{money(c.monto_original, mon)} → </span>}
-            <b>{money(e.monto, mon)} {mon}</b>{mon === "MXP" && <span style={{ color: T.textFaint }}> ≈ {money(r.monto, "USD")} USD</span>}</div>
+            <b>{money(e.monto, mon)} {mon}</b>{mon !== monV && <span style={{ color: T.textFaint }}> ≈ {money(r.monto, monV)} {monV === "MXP" ? "MXN" : "USD"}</span>}</div>
           <div><span style={{ color: T.textFaint }}>Vigencia: </span>{c.fecha_inicio ? fmtFecha(c.fecha_inicio) : "—"} a{" "}
             {e.fin !== c.fecha_fin_original && c.fecha_fin_original && <span style={{ color: T.textFaint }}>{fmtFecha(c.fecha_fin_original)} → </span>}
             <b>{e.fin ? fmtFecha(e.fin) : "—"}</b>
@@ -5706,23 +5738,23 @@ function VistaContratoDash({ r, conv, mesGasto, partidaPorId, enRango, desde, ha
           <div><span style={{ color: T.textFaint }}>Adendas y extensiones: </span>{e.nAdendas + e.nExtensiones || "ninguna"}</div>
         </div>
         <div style={{ fontSize: 10.5, color: T.accent, letterSpacing: "0.08em", textTransform: "uppercase", fontFamily: T.fontMono, marginBottom: 6 }}>
-          USD · {periodoTxt} · {conProrrateo ? "con gastos prorrateados" : "sin gastos prorrateados"}</div>
+          {monV === "MXP" ? "MXN" : "USD"} · {periodoTxt} · {conProrrateo ? "con gastos prorrateados" : "sin gastos prorrateados"}</div>
         <div style={{ display: "flex", gap: 12, flexWrap: "wrap", marginBottom: 12 }}>
-          <KpiCard label={`Facturado (${pctDe(r.facturado, r.monto)} del monto)`} value={money(r.facturado, "USD")} accent={T.accent} />
-          <KpiCard label="Cobrado" value={money(r.cobrado, "USD")} accent={T.teal} />
-          <KpiCard label="Por cobrar" value={money(r.porCobrar, "USD")} accent={T.amber} />
-          <KpiCard label="Por facturar del monto" value={money(Math.max(0, r.monto - r.facturado), "USD")} />
+          <KpiCard label={`Facturado (${pctDe(r.facturado, r.monto)} del monto)`} value={money(r.facturado, monV)} accent={T.accent} />
+          <KpiCard label="Cobrado" value={money(r.cobrado, monV)} accent={T.teal} />
+          <KpiCard label="Por cobrar" value={money(r.porCobrar, monV)} accent={T.amber} />
+          <KpiCard label="Por facturar del monto" value={money(Math.max(0, r.monto - r.facturado), monV)} />
         </div>
         <div style={{ display: "flex", gap: 12, flexWrap: "wrap" }}>
-          <KpiCard label="Gasto comprometido" value={money(k.comprometido, "USD")} />
-          <KpiCard label="Gasto pagado" value={money(k.pagado, "USD")} />
-          <KpiCard label="Margen de flujo (cobrado − pagado)" value={`${money(k.flujo, "USD")} · ${pctDe(k.flujo, k.cobrado)}`} accent={colorMargen(k.flujo)} />
-          <KpiCard label="Rentabilidad (facturado − comprometido)" value={`${money(k.rentab, "USD")} · ${pctDe(k.rentab, k.facturado)}`} accent={colorMargen(k.rentab)} />
+          <KpiCard label="Gasto comprometido" value={money(k.comprometido, monV)} />
+          <KpiCard label="Gasto pagado" value={money(k.pagado, monV)} />
+          <KpiCard label="Margen de flujo (cobrado − pagado)" value={`${money(k.flujo, monV)} · ${pctDe(k.flujo, k.cobrado)}`} accent={colorMargen(k.flujo)} />
+          <KpiCard label="Rentabilidad (facturado − comprometido)" value={`${money(k.rentab, monV)} · ${pctDe(k.rentab, k.facturado)}`} accent={colorMargen(k.rentab)} />
         </div>
       </Panel>
 
       <Panel title="Gasto por rubro y categoría"
-        subtitle="USD, en el periodo. El rubro es el de la partida; la categoría, la de la transacción. Clic en un rubro o una categoría para abrirlo."
+        subtitle={`${monV === "MXP" ? "MXN" : "USD"}, en el periodo. El rubro es el de la partida; la categoría, la de la transacción. Clic en un rubro o una categoría para abrirlo.`}
         right={listaRubros.length > 0 && (
           <Button variant="ghost" style={{ padding: "4px 10px", fontSize: 11.5 }}
             onClick={() => setAbiertos(abiertos.size ? new Set()
@@ -5747,7 +5779,7 @@ function VistaContratoDash({ r, conv, mesGasto, partidaPorId, enRango, desde, ha
                         <span style={{ color: T.accent, fontSize: 10, display: "inline-block", width: 14 }}>{abiertoR ? "▼" : "▶"}</span>{rr.rubro}
                         <span style={{ fontSize: 11, color: T.textFaint, fontWeight: 400, marginLeft: 8 }}>{rr.cats.size} categoría(s)</span>
                       </td>
-                      <td style={{ ...num, fontWeight: 700 }}>{money(rr.comprometido, "USD")}</td><td style={{ ...num, fontWeight: 700 }}>{money(rr.pagado, "USD")}</td>
+                      <td style={{ ...num, fontWeight: 700 }}>{money(rr.comprometido, monV)}</td><td style={{ ...num, fontWeight: 700 }}>{money(rr.pagado, monV)}</td>
                     </tr>
                     {abiertoR && [...rr.cats.values()].sort((a, b) => b.comprometido - a.comprometido).map((cc) => {
                       const kc = `${rr.rubro}¦${cc.cat}`;
@@ -5759,7 +5791,7 @@ function VistaContratoDash({ r, conv, mesGasto, partidaPorId, enRango, desde, ha
                               <span style={{ color: T.textFaint, fontSize: 9.5, display: "inline-block", width: 14 }}>{abiertoC ? "▼" : "▶"}</span>{cc.cat}
                               <span style={{ fontSize: 11, color: T.textFaint, fontWeight: 400, marginLeft: 8 }}>{provsDe(cc).length} proveedor(es) · {cc.txs.length} transacción(es)</span>
                             </td>
-                            <td style={num}>{money(cc.comprometido, "USD")}</td><td style={num}>{money(cc.pagado, "USD")}</td>
+                            <td style={num}>{money(cc.comprometido, monV)}</td><td style={num}>{money(cc.pagado, monV)}</td>
                           </tr>
                           {abiertoC && provsDe(cc).map((pv) => {
                             const kp = `${kc}¦${pv.nombre}`;
@@ -5771,7 +5803,7 @@ function VistaContratoDash({ r, conv, mesGasto, partidaPorId, enRango, desde, ha
                                 <span style={{ color: T.textFaint, fontSize: 9, display: "inline-block", width: 14 }}>{abiertoP ? "▼" : "▶"}</span>{pv.nombre}
                                 <span style={{ fontSize: 11, color: T.textFaint, marginLeft: 8 }}>{pv.txs.length} transacción(es)</span>
                               </td>
-                              <td style={num}>{money(pv.comprometido, "USD")}</td><td style={num}>{money(pv.pagado, "USD")}</td>
+                              <td style={num}>{money(pv.comprometido, monV)}</td><td style={num}>{money(pv.pagado, monV)}</td>
                             </tr>
                           {abiertoP && [...pv.txs].sort((a, b) => String(b.t.dia || "").localeCompare(String(a.t.dia || ""))).map(({ t, fraccion, comp, pag, via }) => (
                             <tr key={t.id} style={{ fontSize: 11.5 }}>
@@ -5786,7 +5818,7 @@ function VistaContratoDash({ r, conv, mesGasto, partidaPorId, enRango, desde, ha
                               <td style={{ ...tdStyle, whiteSpace: "nowrap" }}>{t.fecha_pago ? fmtFecha(t.fecha_pago) : fmtFecha(t.dia)}</td>
                               <td style={{ ...tdStyle, color: T.textFaint, fontSize: 10.5 }}>{viaTexto({ ...via, fraccion })}</td>
                               <td style={tdStyle}><Pill tone={t.status === "Pagado" ? "teal" : "amber"}>{t.status || "—"}</Pill></td>
-                              <td style={num}>{comp ? money(comp, "USD") : "—"}</td><td style={num}>{pag ? money(pag, "USD") : "—"}</td>
+                              <td style={num}>{comp ? money(comp, monV) : "—"}</td><td style={num}>{pag ? money(pag, monV) : "—"}</td>
                             </tr>
                           ))}
                             </React.Fragment>
@@ -5803,7 +5835,7 @@ function VistaContratoDash({ r, conv, mesGasto, partidaPorId, enRango, desde, ha
         )}
       </Panel>
 
-      <Panel title="Mes a mes" subtitle="USD. Facturado por mes de emisión, cobrado y pagado por mes de pago, comprometido por mes de su partida. El flujo acumulado suma cobrado − pagado.">
+      <Panel title="Mes a mes" subtitle={`${monV === "MXP" ? "MXN" : "USD"}. Facturado por mes de emisión, cobrado y pagado por mes de pago, comprometido por mes de su partida. El flujo acumulado suma cobrado − pagado.`}>
         {!porMes.length ? <div style={{ fontSize: 12.5, color: T.textFaint }}>Sin movimientos en el periodo.</div> : (
           <div style={{ overflowX: "auto" }}>
             <table style={tableStyle}>
@@ -5814,10 +5846,10 @@ function VistaContratoDash({ r, conv, mesGasto, partidaPorId, enRango, desde, ha
               <tbody>{porMes.map((x) => (
                 <tr key={x.k}>
                   <td style={tdStyle}>{etiquetaMesCorta(x.k)}</td>
-                  <td style={num}>{money(x.facturado, "USD")}</td><td style={num}>{money(x.cobrado, "USD")}</td>
-                  <td style={num}>{money(x.comprometido, "USD")}</td><td style={num}>{money(x.pagado, "USD")}</td>
-                  <td style={{ ...num, color: colorMargen(x.cobrado - x.pagado) }}>{money(x.cobrado - x.pagado, "USD")}</td>
-                  <td style={{ ...num, color: colorMargen(x.acumulado), fontWeight: 600 }}>{money(x.acumulado, "USD")}</td>
+                  <td style={num}>{money(x.facturado, monV)}</td><td style={num}>{money(x.cobrado, monV)}</td>
+                  <td style={num}>{money(x.comprometido, monV)}</td><td style={num}>{money(x.pagado, monV)}</td>
+                  <td style={{ ...num, color: colorMargen(x.cobrado - x.pagado) }}>{money(x.cobrado - x.pagado, monV)}</td>
+                  <td style={{ ...num, color: colorMargen(x.acumulado), fontWeight: 600 }}>{money(x.acumulado, monV)}</td>
                 </tr>))}
               </tbody>
             </table>

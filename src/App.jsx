@@ -405,8 +405,9 @@ const uid = () => {
 // MINOR = feature nueva, PATCH = fix/ajuste menor. Se muestra en el header de
 // la app y debe ir en el nombre del archivo que se comparte (App-v1.5.0.jsx).
 // ----------------------------------------------------------------------
-const APP_VERSION = "3.136.1";
+const APP_VERSION = "3.137.0";
 const CHANGELOG = [
+  { v: "3.137.0", desc: "Comprobantes de pago: los que ya están en Drive se abren a través de la app, así un usuario sin acceso a la carpeta de Drive puede ver el comprobante (solo ese archivo) si tiene acceso a la transacción; no se le comparte la carpeta. Los demás adjuntos siguen abriéndose en Drive. Requiere la función drive-programaciones nueva." },
   { v: "3.136.1", desc: "Arreglo: al ligar la carpeta desde la edición de una transacción, el Folio Compra SAE tomado del archivo de la compra también aparece en el formulario abierto (antes solo se guardaba en la base y al guardar el formulario se podía perder)." },
   { v: "3.136.0", desc: "Ligar una carpeta de Drive a una transacción: si en la carpeta hay un solo archivo de la compra de SAE (PDF que empieza con P, no PO), su nombre se pone como Folio Compra SAE cuando la transacción no tiene uno. Si hay varias compras en la carpeta, avisa cuáles para capturarlo a mano; si ya tenía otro folio, avisa la diferencia. Requiere la función drive-programaciones nueva." },
   { v: "3.135.0", desc: "Dashboard de contratos: selector MXN / USD. Por omisión se ve en pesos cuando todos los contratos de la compañía son en pesos (como CTM), así que el Facturado cuadra directo con la sección Facturas; en USD convierte con el TC Para pagos de cada fecha, como antes. Aplica al resumen y al tablero de cada contrato." },
@@ -22521,6 +22522,19 @@ async function abrirAdjunto(r) {
       const err = new Error(`"${r.nombre}" ya no está: se regeneró o se quitó. La lista se actualizó; abre el que aparece ahora.`);
       err.adjuntoCambio = true;
       throw err;
+    }
+    /* v3.137.0: un comprobante de pago que ya está en Drive se abre a través de la app (la función
+       lo baja con la cuenta de la compañía), así quien no tiene acceso a la carpeta de Drive puede
+       verlo sin que se le comparta la carpeta. */
+    if (actual.categoria === "comprobante" && actual.drive_file_id && actual.entidad === "transaccion") {
+      const r = await invocarDrive({ accion: "abrir_adjunto", adjunto_id: actual.id });
+      const bin = atob(r.base64 || "");
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      const url = URL.createObjectURL(new Blob([bytes], { type: r.mime || "application/pdf" }));
+      ir(url);
+      setTimeout(() => URL.revokeObjectURL(url), 10 * 60 * 1000);
+      return actual;
     }
     if (actual.drive_link) { ir(actual.drive_link); return actual; }
     if (!actual.storage_path) throw new Error("Este adjunto no tiene archivo ni enlace.");

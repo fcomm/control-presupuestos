@@ -138,7 +138,7 @@ function PonerAlDiaDrive({ unidad, transacciones = [] }) {
 }
 
 /* Recuadro en el detalle de la transacción. */
-export function CarpetaDrivePanel({ transaccion }) {
+export function CarpetaDrivePanel({ transaccion, onFolioCompra }) {
   const t = transaccion;
   const [habilitada, setHabilitada] = useState(false);
   const [carpeta, setCarpeta] = useState(null);
@@ -183,7 +183,13 @@ export function CarpetaDrivePanel({ transaccion }) {
   };
   const correr = async (etiqueta, fn) => {
     setTrabajando(etiqueta); setAviso(null);
-    try { const r = await fn(); if (r) setAviso(resumen(r)); await leer(); }
+    try {
+      const r = await fn();
+      if (r) setAviso(resumen(r));
+      // v3.136.1: el folio tomado del archivo de la compra también va al formulario abierto.
+      if (r?.folio_compra_puesto) onFolioCompra?.(r.folio_compra_puesto);
+      await leer();
+    }
     catch (e) { setAviso({ tono: "red", texto: e.message || String(e) }); }
     finally { setTrabajando(""); }
   };

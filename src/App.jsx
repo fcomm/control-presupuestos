@@ -405,8 +405,9 @@ const uid = () => {
 // MINOR = feature nueva, PATCH = fix/ajuste menor. Se muestra en el header de
 // la app y debe ir en el nombre del archivo que se comparte (App-v1.5.0.jsx).
 // ----------------------------------------------------------------------
-const APP_VERSION = "3.135.0";
+const APP_VERSION = "3.136.0";
 const CHANGELOG = [
+  { v: "3.136.0", desc: "Ligar una carpeta de Drive a una transacción: si en la carpeta hay un solo archivo de la compra de SAE (PDF que empieza con P, no PO), su nombre se pone como Folio Compra SAE cuando la transacción no tiene uno. Si hay varias compras en la carpeta, avisa cuáles para capturarlo a mano; si ya tenía otro folio, avisa la diferencia. Requiere la función drive-programaciones nueva." },
   { v: "3.135.0", desc: "Dashboard de contratos: selector MXN / USD. Por omisión se ve en pesos cuando todos los contratos de la compañía son en pesos (como CTM), así que el Facturado cuadra directo con la sección Facturas; en USD convierte con el TC Para pagos de cada fecha, como antes. Aplica al resumen y al tablero de cada contrato." },
   { v: "3.134.1", desc: "Arreglo: Facturas daba el error “cannot add postgres_changes callbacks for realtime:proyectos after subscribe()” al abrir otra suscripción al catálogo de proyectos; ahora lo recibe de la app." },
   { v: "3.134.0", desc: "Facturas: Agrupar por (hasta 3 niveles) como en el resto de la app: Contrato, Proyecto, Grupo de proyecto, Status, Cliente, Año y Mes de emisión, Moneda. Cada grupo muestra su total (sin canceladas), lo cobrado y lo por cobrar. Filtro por uno o varios contratos (incluye Sin contrato) y paginación." },

@@ -175,6 +175,10 @@ export function CarpetaDrivePanel({ transaccion }) {
     if (r.nueva) partes.push("carpeta creada");
     partes.push(r.copiados?.length ? `${r.copiados.length} archivo(s) copiado(s)` : "sin archivos nuevos que copiar");
     if (r.pendientes?.length) partes.push(`${r.pendientes.length} todavía sin subir a Drive`);
+    // v3.136.0: al ligar, el folio de compra SAE sale del nombre del PDF de la compra (P…, no PO).
+    if (r.folio_compra_puesto) partes.push(`folio de compra SAE ${r.folio_compra_puesto} tomado del archivo de la compra`);
+    else if (r.compras_en_carpeta?.length > 1) partes.push(`la carpeta tiene ${r.compras_en_carpeta.length} compras (${r.compras_en_carpeta.join(", ")}): captura a mano cuál es el folio de esta`);
+    else if (r.folio_compra_actual && r.compras_en_carpeta?.[0] && r.folio_compra_actual.toUpperCase() !== r.compras_en_carpeta[0]) partes.push(`ojo: el folio de compra es ${r.folio_compra_actual} y el archivo de la compra dice ${r.compras_en_carpeta[0]}`);
     return { tono: r.errores?.length ? "amber" : "ok", texto: partes.join(" · ") + (r.errores?.length ? `. No se pudo copiar: ${r.errores.join("; ")}` : ".") };
   };
   const correr = async (etiqueta, fn) => {
@@ -1517,8 +1521,9 @@ function LigarCarpetaModal({ unidad, carpeta, ruta, transacciones, proveedores, 
     if (!elegida) return;
     setTrabajando(true); setError("");
     try {
-      await invocarDrive({ accion: "ligar", transaccion_id: elegida, carpeta: carpeta.id, copiar });
-      alLigar?.(base.find((x) => x.t.id === elegida)?.t || { id: elegida });
+      const r = await invocarDrive({ accion: "ligar", transaccion_id: elegida, carpeta: carpeta.id, copiar });
+      const tx = base.find((x) => x.t.id === elegida)?.t || { id: elegida };
+      alLigar?.(r?.folio_compra_puesto ? { ...tx, folio_compra_sae: r.folio_compra_puesto } : tx);
     } catch (e) { setError(e.message || String(e)); setTrabajando(false); }
   };
   const elegidaTx = base.find((x) => x.t.id === elegida)?.t;

@@ -1,0 +1,5 @@
+-- v3.142.0: reglas de transacciones (aplicada en Supabase como migración "reglas_transacciones").
+-- Tabla reglas_transacciones (si campo_si operador valor_si → campo_poner = valor_poner, modo si_vacio|siempre),
+-- RLS: leer todos los usuarios con sesión; crear/cambiar/borrar solo es_admin().
+-- Trigger tx_aplicar_reglas BEFORE INSERT OR UPDATE en transacciones (reemplaza tx_anticipo_factura_na).
+-- Regla inicial: Folio Compra SAE = ANTICIPO → Folio Factura = NA (solo si está vacío), todas las compañías.

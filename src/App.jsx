@@ -405,8 +405,9 @@ const uid = () => {
 // MINOR = feature nueva, PATCH = fix/ajuste menor. Se muestra en el header de
 // la app y debe ir en el nombre del archivo que se comparte (App-v1.5.0.jsx).
 // ----------------------------------------------------------------------
-const APP_VERSION = "3.140.0";
+const APP_VERSION = "3.141.0";
 const CHANGELOG = [
+  { v: "3.141.0", desc: "Regla: si el Folio Compra SAE es ANTICIPO y la transacción no tiene folio de factura, el Folio Factura queda en NA (al capturarlo en el formulario y, con el trigger de la base, en cualquier alta o cambio). No toca las que ya traen folio de factura." },
   { v: "3.140.0", desc: "Catálogo › Configuración (nuevo apartado de configuración de la compañía): forma de pago y método de pago con que arranca una transacción nueva. Antes eran fijos (03 Transferencia y PPD); aplican a todos los usuarios de la compañía." },
   { v: "3.139.0", desc: "Reporte de Pagos: en Columnas se puede quitar o poner cualquier columna (antes Día, Solicitante, Proveedor, Referencia, Concepto, Banco, CLABE, Cuenta, SWIFT e Importe eran fijas). La selección se recuerda en este navegador." },
   { v: "3.138.0", desc: "Programación de Pagos (fotografía del envío y Excel del correo a Pagos): columna No. SAE del proveedor junto al folio. Se completa desde el catálogo de proveedores, así sale también en los envíos anteriores." },
@@ -9486,7 +9487,7 @@ function TransaccionQuickEditModal({ transaccion, onClose, transaccionesApi, pro
           <TextInput value={form.concepto_detallado || ""} onChange={(e) => setForm({ ...form, concepto_detallado: e.target.value })} />
         </Field>
         <Field label="Folio Compra SAE">
-          <TextInput value={form.folio_compra_sae || ""} onChange={(e) => setForm({ ...form, folio_compra_sae: e.target.value })} />
+          <TextInput value={form.folio_compra_sae || ""} onChange={(e) => setForm(conFacturaAnticipo({ ...form, folio_compra_sae: e.target.value }))} />
         </Field>
         <Field label="Folio Factura">
           <TextInput value={form.folio_factura || ""} onChange={(e) => setForm({ ...form, folio_factura: e.target.value })} />
@@ -17413,7 +17414,7 @@ function TransaccionesTab({ unidad, unidades, partidas, partidasApi, transaccion
               <Field label="Folio Compra SAE">
                 <TextInput value={form.es_padre ? "" : form.folio_compra_sae} disabled={!!form.es_padre}
                   placeholder={form.es_padre ? "Va en cada parcialidad" : undefined}
-                  onChange={(e) => setForm({ ...form, folio_compra_sae: e.target.value })} />
+                  onChange={(e) => setForm(conFacturaAnticipo({ ...form, folio_compra_sae: e.target.value }))} />
               </Field>
               <Field label="Folio Factura">
                 <TextInput value={form.folio_factura} onChange={(e) => setForm({ ...form, folio_factura: e.target.value })} />
@@ -19695,6 +19696,10 @@ const SUBS_CATALOGO = [
 /* v3.140.0: Configuración de la compañía. Por ahora, los valores con que arranca una
    transacción nueva (forma y método de pago). Se guardan en solicitudes_parametros. */
 const DEF_FORMA_PAGO_TX = "03", DEF_METODO_PAGO_TX = "PPD";
+/* v3.141.0: regla — si el folio de compra SAE es ANTICIPO y no hay folio de factura, la factura es NA.
+   La base la aplica también (trigger tx_anticipo_factura_na), así cubre importaciones y otras capturas. */
+const conFacturaAnticipo = (f) => (String(f.folio_compra_sae || "").trim().toUpperCase() === "ANTICIPO" && !String(f.folio_factura || "").trim()
+  ? { ...f, folio_factura: "NA" } : f);
 function useDefaultsTransaccion(unidad) {
   const [defs, setDefs] = useState({ forma_pago: DEF_FORMA_PAGO_TX, metodo_pago: DEF_METODO_PAGO_TX });
   useEffect(() => {

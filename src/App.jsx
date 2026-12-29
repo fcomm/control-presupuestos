@@ -47,7 +47,7 @@ esperarLibrerias().catch(() => {});
 import { useCollection } from "./useCollection";
 import { supabase } from "./supabaseClient";
 import { CarpetaDrivePanel, sincronizarCarpetas, companiasConDrive, EscaneoDrivePanel, invocarDrive } from "./modulos/CarpetaDrive";
-import { CorreoProgramacionModal, CorreosConfigPanel, puedeEnviarCorreos } from "./modulos/CorreoProgramacion";
+import { CorreoProgramacionModal, CorreosConfigPanel, puedeEnviarCorreos, conNoSaeDetalle } from "./modulos/CorreoProgramacion";
 import { SegurosPanel } from "./modulos/SegurosVehiculos";
 import { esFallaDeCarga, recargarPorVersionNueva } from "./base/recarga";
 
@@ -405,8 +405,9 @@ const uid = () => {
 // MINOR = feature nueva, PATCH = fix/ajuste menor. Se muestra en el header de
 // la app y debe ir en el nombre del archivo que se comparte (App-v1.5.0.jsx).
 // ----------------------------------------------------------------------
-const APP_VERSION = "3.137.0";
+const APP_VERSION = "3.138.0";
 const CHANGELOG = [
+  { v: "3.138.0", desc: "Programación de Pagos (fotografía del envío y Excel del correo a Pagos): columna No. SAE del proveedor junto al folio. Se completa desde el catálogo de proveedores, así sale también en los envíos anteriores." },
   { v: "3.137.0", desc: "Comprobantes de pago: los que ya están en Drive se abren a través de la app, así un usuario sin acceso a la carpeta de Drive puede ver el comprobante (solo ese archivo) si tiene acceso a la transacción; no se le comparte la carpeta. Los demás adjuntos siguen abriéndose en Drive. Requiere la función drive-programaciones nueva." },
   { v: "3.136.1", desc: "Arreglo: al ligar la carpeta desde la edición de una transacción, el Folio Compra SAE tomado del archivo de la compra también aparece en el formulario abierto (antes solo se guardaba en la base y al guardar el formulario se podía perder)." },
   { v: "3.136.0", desc: "Ligar una carpeta de Drive a una transacción: si en la carpeta hay un solo archivo de la compra de SAE (PDF que empieza con P, no PO), su nombre se pone como Folio Compra SAE cuando la transacción no tiene uno. Si hay varias compras en la carpeta, avisa cuáles para capturarlo a mano; si ya tenía otro folio, avisa la diferencia. Requiere la función drive-programaciones nueva." },
@@ -13732,7 +13733,7 @@ const COLS_FOTO_SEMANAL = [
   { k: "solicitante", h: "Solicitante", w: 18 }, { k: "importe", h: "Importe", w: 15, money: true }, { k: "moneda", h: "Moneda", w: 9 },
 ];
 const COLS_FOTO_PAGOS = [
-  { k: "folio", h: "Folio", w: 16 }, { k: "proveedor", h: "Proveedor", w: 32, izq: true },
+  { k: "folio", h: "Folio", w: 16 }, { k: "no_sae", h: "No. SAE", w: 10 }, { k: "proveedor", h: "Proveedor", w: 32, izq: true },
   { k: "concepto", h: "Concepto", w: 42, izq: true }, { k: "zona", h: "Zona", w: 14 },
   { k: "forma_pago", h: "Forma de pago", w: 15 }, { k: "referencia_pago", h: "Referencia", w: 16 },
   { k: "banco", h: "Banco", w: 16 }, { k: "clabe", h: "CLABE", w: 20 }, { k: "numero_cuenta", h: "Cuenta", w: 16 },
@@ -13759,7 +13760,8 @@ function FotoEnvioModal({ unidad, semanal, rev, revs, tieneFoto, titulo, onClose
       : supabase.from("envios_pagos_detalle").select("*").eq("envio_id", String(r.id));
     const { data, error: e } = await q;
     if (e) throw e;
-    return data || [];
+    // v3.138.0: el No. SAE del proveedor no se guardó en el detalle del envío: se completa aquí.
+    return semanal ? (data || []) : await conNoSaeDetalle(data || []).catch(() => data || []);
   };
   useEffect(() => {
     let vivo = true;

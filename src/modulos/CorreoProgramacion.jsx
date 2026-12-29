@@ -62,13 +62,32 @@ export function puedeEnviarCorreos() {
   return puedePromesa;
 }
 
+/* v3.138.0: el detalle guardado de un envío no trae el No. SAE del proveedor: se completa al leerlo
+   desde la transacción → proveedor (así sale también en los envíos anteriores). */
+export async function conNoSaeDetalle(filas = []) {
+  const ids = [...new Set(filas.map((f) => f.transaccion_id).filter(Boolean))];
+  if (!ids.length) return filas;
+  const provDeTx = new Map();
+  for (let i = 0; i < ids.length; i += 200) {
+    const { data } = await supabase.from("transacciones").select("id, proveedor_id").in("id", ids.slice(i, i + 200));
+    (data || []).forEach((t) => provDeTx.set(String(t.id), t.proveedor_id));
+  }
+  const provIds = [...new Set([...provDeTx.values()].filter(Boolean))];
+  const saeDe = new Map();
+  for (let i = 0; i < provIds.length; i += 200) {
+    const { data } = await supabase.from("proveedores").select("id, id_sae").in("id", provIds.slice(i, i + 200));
+    (data || []).forEach((p) => saeDe.set(p.id, String(p.id_sae || "").replace(/^["'\s]+|["'\s]+$/g, "")));
+  }
+  return filas.map((f) => ({ ...f, no_sae: f.no_sae || saeDe.get(provDeTx.get(String(f.transaccion_id))) || "" }));
+}
+
 /* Excel de la revisión, agrupado por región y moneda con subtotales. */
 async function excelProgramacion({ unidad, envio, filas, resumen }) {
   const ExcelJS = (await import("exceljs")).default;
   const wb = new ExcelJS.Workbook();
   const ws = wb.addWorksheet(`${unidad} R${envio.revision}`.slice(0, 31));
   const COLS = [
-    { k: "folio", h: "Folio", w: 16 }, { k: "proveedor", h: "Proveedor", w: 34, izq: true },
+    { k: "folio", h: "Folio", w: 16 }, { k: "no_sae", h: "No. SAE", w: 10 }, { k: "proveedor", h: "Proveedor", w: 34, izq: true },
     { k: "concepto", h: "Concepto", w: 44, izq: true }, { k: "zona", h: "Zona", w: 14 },
     { k: "forma_pago", h: "Forma de pago", w: 14 }, { k: "banco", h: "Banco", w: 16 },
     { k: "clabe", h: "CLABE", w: 21 }, { k: "numero_cuenta", h: "Cuenta", w: 15 },
@@ -148,7 +167,10 @@ export function CorreoProgramacionModal({ unidad, envio, gruposZona = {}, onClos
         setPara(c.correo_prog_para || ""); setCc(c.correo_prog_cc || ""); setCco(c.correo_prog_cco || ""); setSaludo(c.correo_prog_saludo || "");
       });
     supabase.from("envios_pagos_detalle").select("*").eq("envio_id", String(envio.id))
-      .then(({ data, error: e }) => { if (vivo) { if (e) setError(e.message); setFilas(data || []); } });
+      .then(async ({ data, error: e }) => {
+        const conSae = await conNoSaeDetalle(data || []).catch(() => data || []);
+        if (vivo) { if (e) setError(e.message); setFilas(conSae); }
+      });
     invocarDrive({ accion: "carpeta_dia", unidad, fecha: envio.fecha_pago })
       .then((r) => { if (vivo) setLiga(r.carpeta?.url || ""); })
       .catch(() => {})

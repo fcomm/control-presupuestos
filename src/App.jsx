@@ -405,8 +405,9 @@ const uid = () => {
 // MINOR = feature nueva, PATCH = fix/ajuste menor. Se muestra en el header de
 // la app y debe ir en el nombre del archivo que se comparte (App-v1.5.0.jsx).
 // ----------------------------------------------------------------------
-const APP_VERSION = "3.138.0";
+const APP_VERSION = "3.139.0";
 const CHANGELOG = [
+  { v: "3.139.0", desc: "Reporte de Pagos: en Columnas se puede quitar o poner cualquier columna (antes Día, Solicitante, Proveedor, Referencia, Concepto, Banco, CLABE, Cuenta, SWIFT e Importe eran fijas). La selección se recuerda en este navegador." },
   { v: "3.138.0", desc: "Programación de Pagos (fotografía del envío y Excel del correo a Pagos): columna No. SAE del proveedor junto al folio. Se completa desde el catálogo de proveedores, así sale también en los envíos anteriores." },
   { v: "3.137.0", desc: "Comprobantes de pago: los que ya están en Drive se abren a través de la app, así un usuario sin acceso a la carpeta de Drive puede ver el comprobante (solo ese archivo) si tiene acceso a la transacción; no se le comparte la carpeta. Los demás adjuntos siguen abriéndose en Drive. Requiere la función drive-programaciones nueva." },
   { v: "3.136.1", desc: "Arreglo: al ligar la carpeta desde la edición de una transacción, el Folio Compra SAE tomado del archivo de la compra también aparece en el formulario abierto (antes solo se guardaba en la base y al guardar el formulario se podía perder)." },
@@ -17686,6 +17687,10 @@ const COLUMNAS_EXCEL = [
   { key: "notas",            header: "Notas",               width: 20,    get: (f) => f.notas },
 ];
 
+/* v3.139.0: en el selector del Reporte de Pagos todas las columnas se pueden quitar o poner
+   (antes 10 eran "siempre"); la selección se recuerda en este navegador. */
+const COLUMNAS_EXCEL_LIBRES = COLUMNAS_EXCEL.map(({ fija, ...c }) => c);
+
 const COLUMNAS_REPORTE = [
   { key: "dia", label: "Día" },
   { key: "solicitante", label: "Solicitante" },
@@ -18062,7 +18067,7 @@ function ReportePagosTab({ unidad, partidas, transacciones, transaccionesApi, pr
      reporte); la tabla muestra todas para que nada quede oculto sin control. */
   const colVisibilityGuardada = useColumnVisibility("colv-reporte", COLUMNAS_REPORTE);
   const colVisibility = { ...colVisibilityGuardada, visible: COLUMNAS_REPORTE };
-  const excelVis = useVisibilidadColumnas("colv-reporte-excel", COLUMNAS_EXCEL);
+  const excelVis = useVisibilidadColumnas("colv-reporte-excel", COLUMNAS_EXCEL_LIBRES);
   const columnasExcel = excelVis.visibles;
   const colWidths = useColumnWidths("colw-reporte");
   const { ordered: columnas, moveColumn } = useColumnOrder("colo-reporte", colVisibility.visible);
@@ -18602,7 +18607,7 @@ function ReportePagosTab({ unidad, partidas, transacciones, transaccionesApi, pr
               </div>
             )}
             <ColumnVisibilityControl
-              columns={COLUMNAS_EXCEL}
+              columns={COLUMNAS_EXCEL_LIBRES}
               hidden={excelVis.hidden} onToggle={excelVis.toggle} onShowAll={excelVis.showAll}
               etiqueta="Columnas"
             />

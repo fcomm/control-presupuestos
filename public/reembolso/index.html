@@ -1809,8 +1809,9 @@ function renderDesc() {
 /* ================= versión ================= */
 // Cambiar APP_VERSION en cada entrega (año.mes.día y un consecutivo del día) y anotar el cambio
 // en CAMBIOS. La app compara su versión con la del archivo publicado y avisa si ya hay otra.
-const APP_VERSION = "2026.12.18-6";
+const APP_VERSION = "2026.12.29-0";
 const CAMBIOS = [
+  ["2026.12.29-0", "Ficha del gasto: elegir un archivo en «Comprobante» lo suma a los que ya tiene (antes dejaba solo el elegido). Opciones para volver a automático o dejar sin comprobante."],
   ["2026.12.18-6", "Botón «Ver» (vista previa) en todos los documentos: PDF, CFDI (resumen, conceptos y su PDF), imágenes, Excel, CSV y texto."],
   ["2026.12.18-5", "Documentos: botón «Asignar» para ligar un documento a un gasto (como comprobante o soporte). Un comprobante puede quedar ligado a varios gastos."],
   ["2026.12.18-4", "Agregar factura en la ficha del gasto ya no borra lo que estaba ligado: se suma a los comprobantes que tiene."],
@@ -2658,16 +2659,24 @@ function detalleHtml(f) {
   const vis = colsVisibles().map(c => c.k);
 
   // controles
-  const opciones = S.docs.filter(d => !d.rep && !d.dupDe && d.kind !== "imagen" && d.kind !== "listado" && !(d.kind === "cfdi" && /PASE/i.test(d.emisor)) && (!S.R.uso.has(d) || S.R.uso.get(d).f === f))
-    .sort((x, y) => x.path.localeCompare(y.path));
-  const sel = cg.id in S.manual ? (S.manual[cg.id][0] || "none") : "auto";
+  // «Comprobante» ya no reemplaza: elegir un archivo lo SUMA a los del gasto (antes dejaba solo
+  // el elegido). Los ya ligados a otro gasto también se pueden agregar; un comprobante puede
+  // respaldar varios gastos.
+  const enEste = new Set([...a.docs, ...a.soporte].flatMap(d => [d, ...(d.pdfs || [])]));
+  const opciones = S.docs.filter(d => !d.rep && !d.dupDe && d.kind !== "imagen" && d.kind !== "listado" && !(d.kind === "cfdi" && (/PASE/i.test(d.emisor) || d.cruces)) && !enEste.has(d))
+    .sort((x, y) => (S.R.usos.has(x) - S.R.usos.has(y)) || x.path.localeCompare(y.path));
+  const libres = opciones.filter(d => !S.R.usos.has(d)), otros = opciones.filter(d => S.R.usos.has(d));
+  const modo = !(cg.id in S.manual) ? "Automático" : S.manual[cg.id].length ? `Asignado a mano (${a.docs.length} ${a.docs.length === 1 ? "comprobante" : "comprobantes"})` : "Sin comprobante";
+  const opDoc = d => `<option value="${d.id}">${esc(d.path)}${d.kind === "cfdi" ? ` · ${esc(d.emisor)} ${fmt(d.total)}` : ""}</option>`;
   const usaTrat = ["ext", "revisar", "falta"].includes(f.estado);
   const controles = `<div class="controls">
     <label>Comprobante
       <select data-asignar="${cg.id}">
-        <option value="auto" ${sel === "auto" ? "selected" : ""}>Automático</option>
-        <option value="none" ${sel === "none" ? "selected" : ""}>Sin comprobante</option>
-        ${opciones.map(d => `<option value="${d.id}" ${sel === d.id ? "selected" : ""}>${esc(d.path)}${d.kind === "cfdi" ? ` · ${esc(d.emisor)} ${fmt(d.total)}` : ""}</option>`).join("")}
+        <option value="" selected>${esc(modo)}</option>
+        ${cg.id in S.manual ? `<option value="auto">↺ Volver a automático</option>` : ""}
+        ${cg.id in S.manual && !S.manual[cg.id].length ? "" : `<option value="none">⊘ Sin comprobante</option>`}
+        ${libres.length ? `<optgroup label="Agregar al gasto (archivos libres)">${libres.map(opDoc).join("")}</optgroup>` : ""}
+        ${otros.length ? `<optgroup label="Agregar al gasto (ya ligados a otro gasto)">${otros.map(opDoc).join("")}</optgroup>` : ""}
       </select></label>
     ${usaTrat ? `<label>Tratamiento del importe
       <select data-trat="${cg.id}">${Object.entries(TRAT).map(([k, t]) => `<option value="${k}" ${f.trat === k ? "selected" : ""}>${t}</option>`).join("")}</select></label>` : ""}
@@ -2737,9 +2746,11 @@ function enlazarDetalle() {
   enlazarDesc(v);
   enlazarProv(v);
   v.querySelectorAll("[data-asignar]").forEach(s => s.onchange = () => {
-    const id = s.dataset.asignar;
-    if (s.value === "auto") delete S.manual[id]; else S.manual[id] = s.value === "none" ? [] : [s.value];
-    cambio();
+    const id = s.dataset.asignar, v = s.value;
+    if (!v) return;
+    if (v === "auto") { delete S.manual[id]; return cambio(); }
+    if (v === "none") { S.manual[id] = []; return cambio(); }
+    asignarDoc(v, id, "comp");
   });
   v.querySelectorAll("[data-trat]").forEach(s => s.onchange = () => { S.tratamiento[s.dataset.trat] = s.value; cambio(); });
   v.querySelectorAll("[data-excluir]").forEach(c => c.onchange = () => { S.excluir[c.dataset.excluir] = c.checked; cambio(); });
@@ -2835,7 +2846,11 @@ function asignarDoc(id, cid, rol) {
     const d = S.docs.find(x => x.id === id), f = S.R.filas.find(x => x.cg.id === cid);
     if (!d || !f) return;
     // Si ya respalda otro gasto por empate automático, ese gasto se fija a mano para no perderlo.
-    for (const u of S.R.usos.get(d.rep || d) || []) if (u.rol === "principal" && !(u.f.cg.id in S.manual)) asignarACargo(u.f.cg.id, []);
+    for (const u of S.R.usos.get(d.rep || d) || []) if (u.rol === "principal" && !(u.f.cg.id in S.manual)) {
+      const abierto = S.abiertos.has(u.f.cg.id);
+      asignarACargo(u.f.cg.id, []);
+      if (!abierto) S.abiertos.delete(u.f.cg.id); // fijarlo no debe abrir su ficha
+    }
     if (rol === "sop") agregarSoporte(cid, [d]); else asignarACargo(cid, [d]);
     S.asignandoDoc = null;
     await sincronizar();

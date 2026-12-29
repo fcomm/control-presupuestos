@@ -405,8 +405,9 @@ const uid = () => {
 // MINOR = feature nueva, PATCH = fix/ajuste menor. Se muestra en el header de
 // la app y debe ir en el nombre del archivo que se comparte (App-v1.5.0.jsx).
 // ----------------------------------------------------------------------
-const APP_VERSION = "3.139.0";
+const APP_VERSION = "3.140.0";
 const CHANGELOG = [
+  { v: "3.140.0", desc: "Catálogo › Configuración (nuevo apartado de configuración de la compañía): forma de pago y método de pago con que arranca una transacción nueva. Antes eran fijos (03 Transferencia y PPD); aplican a todos los usuarios de la compañía." },
   { v: "3.139.0", desc: "Reporte de Pagos: en Columnas se puede quitar o poner cualquier columna (antes Día, Solicitante, Proveedor, Referencia, Concepto, Banco, CLABE, Cuenta, SWIFT e Importe eran fijas). La selección se recuerda en este navegador." },
   { v: "3.138.0", desc: "Programación de Pagos (fotografía del envío y Excel del correo a Pagos): columna No. SAE del proveedor junto al folio. Se completa desde el catálogo de proveedores, así sale también en los envíos anteriores." },
   { v: "3.137.0", desc: "Comprobantes de pago: los que ya están en Drive se abren a través de la app, así un usuario sin acceso a la carpeta de Drive puede ver el comprobante (solo ese archivo) si tiene acceso a la transacción; no se le comparte la carpeta. Los demás adjuntos siguen abriéndose en Drive. Requiere la función drive-programaciones nueva." },
@@ -14295,6 +14296,7 @@ function TransaccionesTab({ unidad, unidades, partidas, partidasApi, transaccion
   const proyectosUnidad = unidades[unidad]?.proyectos || [];
   const marcadoresProyecto = marcadoresDisponibles(proyectosUnidad);
   const proveedoresUnidad = proveedoresApi.rows.filter((p) => p.unidad === unidad);
+  const defsTx = useDefaultsTransaccion(unidad);
   const blank = {
     partida_id: partidasUnidad[0]?.id || "", unidad_detectada: unidad,
     // Se recalcula en cada render, así que si la app se queda abierta de un
@@ -14308,7 +14310,8 @@ function TransaccionesTab({ unidad, unidades, partidas, partidasApi, transaccion
     // parcialidades o diferido": el caso más común, para no repetirlo a
     // mano en cada transacción. Se cambia igual que cualquier otro campo si
     // el pago real fue distinto.
-    forma_pago: "03", metodo_pago: "PPD",
+    // v3.140.0: el default sale de Catálogo › Configuración (antes fijo 03 / PPD).
+    forma_pago: defsTx.forma_pago, metodo_pago: defsTx.metodo_pago,
     referencia_pago: "", categoria: "",
   };
   const [form, setForm] = useState(blank);
@@ -19685,8 +19688,90 @@ const SUBS_CATALOGO = [
   { id: "proveedores", label: "Proveedores" },
   { id: "solicitudes", label: "Solicitudes de Pago" },
   { id: "correos", label: "Correos" },
+  { id: "configuracion", label: "Configuración" },
   { id: "usuarios", label: "Usuarios", soloAdmin: true },
 ];
+
+/* v3.140.0: Configuración de la compañía. Por ahora, los valores con que arranca una
+   transacción nueva (forma y método de pago). Se guardan en solicitudes_parametros. */
+const DEF_FORMA_PAGO_TX = "03", DEF_METODO_PAGO_TX = "PPD";
+function useDefaultsTransaccion(unidad) {
+  const [defs, setDefs] = useState({ forma_pago: DEF_FORMA_PAGO_TX, metodo_pago: DEF_METODO_PAGO_TX });
+  useEffect(() => {
+    let vivo = true;
+    supabase.from("solicitudes_parametros").select("tx_forma_pago_default, tx_metodo_pago_default").eq("unidad", unidad).maybeSingle()
+      .then(({ data }) => {
+        if (!vivo) return;
+        setDefs({ forma_pago: data?.tx_forma_pago_default || DEF_FORMA_PAGO_TX, metodo_pago: data?.tx_metodo_pago_default || DEF_METODO_PAGO_TX });
+      });
+    return () => { vivo = false; };
+  }, [unidad]);
+  return defs;
+}
+
+function ConfiguracionPanel({ unidad, soloLectura = false }) {
+  const [vals, setVals] = useState(null);
+  const [orig, setOrig] = useState(null);
+  const [guardando, setGuardando] = useState(false);
+  const [aviso, setAviso] = useState(null);
+  useEffect(() => {
+    let vivo = true;
+    setVals(null); setAviso(null);
+    supabase.from("solicitudes_parametros").select("tx_forma_pago_default, tx_metodo_pago_default").eq("unidad", unidad).maybeSingle()
+      .then(({ data, error }) => {
+        if (!vivo) return;
+        if (error) { setAviso({ tono: "red", texto: error.message }); setVals({ forma: DEF_FORMA_PAGO_TX, metodo: DEF_METODO_PAGO_TX }); return; }
+        const v = { forma: data?.tx_forma_pago_default || DEF_FORMA_PAGO_TX, metodo: data?.tx_metodo_pago_default || DEF_METODO_PAGO_TX };
+        setVals(v); setOrig(v);
+      });
+    return () => { vivo = false; };
+  }, [unidad]);
+  const cambiado = vals && orig && (vals.forma !== orig.forma || vals.metodo !== orig.metodo);
+  const guardar = async () => {
+    setGuardando(true); setAviso(null);
+    try {
+      const fila = { unidad, tx_forma_pago_default: vals.forma, tx_metodo_pago_default: vals.metodo };
+      const { data: existe } = await supabase.from("solicitudes_parametros").select("unidad").eq("unidad", unidad).maybeSingle();
+      const { error } = existe
+        ? await supabase.from("solicitudes_parametros").update(fila).eq("unidad", unidad)
+        : await supabase.from("solicitudes_parametros").insert(fila);
+      if (error) throw error;
+      setOrig(vals);
+      setAviso({ tono: "teal", texto: `Guardado. Las transacciones nuevas de ${unidad} arrancan con estos valores (al recargar la página).` });
+    } catch (e) {
+      setAviso({ tono: "red", texto: "No se pudo guardar: " + (e.message || e) });
+    } finally { setGuardando(false); }
+  };
+  return (
+    <Panel title={`Configuración — ${unidad}`} subtitle="Valores de la compañía que usa la app. Se cambian aquí y aplican a todos los usuarios.">
+      {!vals ? <div style={{ fontSize: 12.5, color: T.textFaint }}>Cargando…</div> : (
+        <div style={{ display: "grid", gap: 14, maxWidth: 620 }}>
+          <div style={{ fontSize: 12, fontWeight: 700, color: T.textDim, textTransform: "uppercase", letterSpacing: "0.06em" }}>Transacciones nuevas</div>
+          <div style={{ fontSize: 12, color: T.textDim, marginTop: -8 }}>Con qué valores arranca una transacción nueva. Se pueden cambiar en cada transacción como siempre.</div>
+          <div style={{ display: "flex", gap: 12, flexWrap: "wrap" }}>
+            <Field label="Forma de pago por default" style={{ flex: "1 1 280px" }}>
+              <Select value={vals.forma} disabled={soloLectura} onChange={(e) => setVals({ ...vals, forma: e.target.value })}>
+                {FORMAS_PAGO.map((f) => <option key={f.value} value={f.value}>{f.label}</option>)}
+              </Select>
+            </Field>
+            <Field label="Método de pago por default" style={{ flex: "1 1 280px" }}>
+              <Select value={vals.metodo} disabled={soloLectura} onChange={(e) => setVals({ ...vals, metodo: e.target.value })}>
+                {METODOS_PAGO.map((m) => <option key={m.value} value={m.value}>{m.label}</option>)}
+              </Select>
+            </Field>
+          </div>
+          {!soloLectura && (
+            <div style={{ display: "flex", gap: 10, alignItems: "center" }}>
+              <Button disabled={!cambiado || guardando} onClick={guardar}>{guardando ? "Guardando…" : "Guardar"}</Button>
+              {cambiado && <Button variant="ghost" disabled={guardando} onClick={() => setVals(orig)}>Descartar</Button>}
+            </div>
+          )}
+          {aviso && <div style={{ fontSize: 12.5, color: aviso.tono === "red" ? T.red : T.teal }}>{aviso.texto}</div>}
+        </div>
+      )}
+    </Panel>
+  );
+}
 
 /* Estado de hoy de una transacción que se reportó. Eliminada es la que ya no
    existe: se reportó y alguien la borró después, que es justo lo que hay
@@ -25074,6 +25159,7 @@ function CatalogoTab({ unidad, unidades, proyectosApi, zonasApi, rubrosApi, cate
       )}
       {sub === "solicitudes" && <ConfigCompaniaPanel unidad={unidad} />}
       {sub === "correos" && <CorreosConfigPanel unidad={unidad} esAdmin={esAdmin} />}
+      {sub === "configuracion" && <ConfiguracionPanel unidad={unidad} />}
       {sub === "usuarios" && esAdmin && <UsuariosPanel perfilesApi={perfilesApi} session={session} />}
     </div>
   );

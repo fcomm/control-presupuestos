@@ -1809,8 +1809,9 @@ function renderDesc() {
 /* ================= versión ================= */
 // Cambiar APP_VERSION en cada entrega (año.mes.día y un consecutivo del día) y anotar el cambio
 // en CAMBIOS. La app compara su versión con la del archivo publicado y avisa si ya hay otra.
-const APP_VERSION = "2026.12.29-0";
+const APP_VERSION = "2026.12.29-1";
 const CAMBIOS = [
+  ["2026.12.29-1", "Reporte (Excel y PDF): las celdas vacías dicen «No disponible», «No está en el catálogo» o «No aplica» según la columna; los importes en cero se muestran «No aplica» pero siguen siendo números."],
   ["2026.12.29-0", "Ficha del gasto: elegir un archivo en «Comprobante» lo suma a los que ya tiene (antes dejaba solo el elegido). Opciones para volver a automático o dejar sin comprobante."],
   ["2026.12.18-6", "Botón «Ver» (vista previa) en todos los documentos: PDF, CFDI (resumen, conceptos y su PDF), imágenes, Excel, CSV y texto."],
   ["2026.12.18-5", "Documentos: botón «Asignar» para ligar un documento a un gasto (como comprobante o soporte). Un comprobante puede quedar ligado a varios gastos."],
@@ -3169,9 +3170,27 @@ function descargar(nombre, buf, tipo) {
   setTimeout(() => { URL.revokeObjectURL(url); a.remove(); }, 2000);
 }
 const fechaCorta = s => { if (!s) return ""; const [y, m, d] = s.split("-"); return `${d}/${m}/${y}`; };
+// Celdas sin valor en el reporte: «No disponible» (falta el dato), «No está en el catálogo»
+// (clave o proveedor SAE sin dar de alta) o «No aplica» (el dato no corresponde a ese gasto,
+// p. ej. folio o RFC de una factura extranjera). Los importes en cero siguen siendo números.
+const ND = "No disponible", NC = "No está en el catálogo", NA = "No aplica";
+function textosReporte(f) {
+  const d = f.doc, ext = f.estado === "ext" || f.a.tipo === "ext", sinDoc = !d;
+  const clave = f.prov?.clave ? (/^\d+$/.test(f.prov.clave) ? +f.prov.clave : f.prov.clave) : NC;
+  return {
+    monedaExt: f.cg.montoExt ? `${f.cg.montoExt} ${f.cg.monedaExt}` : NA,
+    clave, provSae: f.prov?.clave ? (f.prov.nombre || ND) : NC,
+    emisor: f.emisor?.nombre || ND,
+    rfc: f.emisor?.rfc || (ext ? NA : ND),
+    folio: d?.kind === "cfdi" ? (`${d.serie || ""}${d.folio || ""}`.trim() || ND) : sinDoc || d.cfdiPdf ? ND : NA,
+    uuid: d?.kind === "cfdi" ? (d.uuid || ND) : d?.factura || d?.uuids?.[0] || ND,
+    desc: f.desc?.t || ND, cc: f.cc?.c || ND,
+    archivos: [...f.a.docs.flatMap(x => [x, ...(x.pdfs || [])]), ...f.a.soporte],
+  };
+}
 async function excelReporte(P, info) {
   const wb = new ExcelJS.Workbook(); wb.creator = "Reembolso AMEX v" + APP_VERSION;
-  const NUM = '#,##0.00;-#,##0.00;"-"';
+  const NUM = '#,##0.00;-#,##0.00;"-"', NUM_NA = '#,##0.00;-#,##0.00;"No aplica"', NUM_0 = '#,##0.00;-#,##0.00;0.00';
   const borde = { top: { style: "thin", color: { argb: "FFBFBFBF" } }, left: { style: "thin", color: { argb: "FFBFBFBF" } }, bottom: { style: "thin", color: { argb: "FFBFBFBF" } }, right: { style: "thin", color: { argb: "FFBFBFBF" } } };
   const amarillo = { type: "pattern", pattern: "solid", fgColor: { argb: "FFFFF9C4" } };
   const amex = P.reduce((t, p) => t + p.importe, 0);
@@ -3186,13 +3205,15 @@ async function excelReporte(P, info) {
   const hr = wd.getRow(4); hr.values = cols.map(([h]) => h);
   hr.eachCell(c => { c.font = { bold: true }; c.fill = amarillo; c.border = borde; c.alignment = { wrapText: true, vertical: "middle" }; });
   P.forEach(p => p.cargos.forEach(f => {
-    const t = f.tax || TAX0(), d = f.doc;
-    const row = wd.addRow([p.n, f.cg.compra, f.cg.descripcion, f.cg.importe, f.cg.montoExt ? `${f.cg.montoExt} ${f.cg.monedaExt}` : "", /^\d+$/.test(f.prov?.clave || "") ? +f.prov.clave : f.prov?.clave || "", f.prov?.nombre || "", f.emisor.nombre, f.emisor.rfc,
-      d?.kind === "cfdi" ? d.folio : "", d?.kind === "cfdi" ? d.uuid : d?.factura || d?.uuids?.[0] || "", f.desc?.t || "", f.cc?.c || "",
+    const t = f.tax || TAX0(), x = textosReporte(f);
+    const row = wd.addRow([p.n, f.cg.compra, f.cg.descripcion, f.cg.importe, x.monedaExt, x.clave, x.provSae, x.emisor, x.rfc,
+      x.folio, x.uuid, x.desc, x.cc,
       r2(t.b16), r2(t.iva16), r2(t.b8), r2(t.iva8), r2(t.b0), r2(t.exento), r2(t.noObjeto + t.otros), r2(t.ieps), r2(t.retIva), r2(t.retIsr), r2(f.totalDoc ?? t.total), r2(f.dif), ESTADOS[f.estado].t,
-      [...f.a.docs.flatMap(x => [x, ...(x.pdfs || [])]), ...f.a.soporte].map(x => (info.rutas?.get(x) || x.path).replace(/\//g, "\\")).join("; ")]);
+      x.archivos.length ? x.archivos.map(y => (info.rutas?.get(y) || y.path).replace(/\//g, "\\")).join("; ") : ND]);
     row.getCell(2).numFmt = "dd/mm/yyyy";
-    [4, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25].forEach(i => row.getCell(i).numFmt = NUM);
+    row.getCell(4).numFmt = NUM;
+    [14, 15, 16, 17, 18, 19, 20, 21, 22, 23].forEach(i => row.getCell(i).numFmt = NUM_NA);
+    [24, 25].forEach(i => row.getCell(i).numFmt = NUM_0);
   }));
   const ultima = wd.rowCount;
   const tot = wd.addRow(["", "", "TOTAL", { formula: `SUM(D5:D${ultima})` }]);
@@ -3205,7 +3226,7 @@ async function excelReporte(P, info) {
   wc.getRow(1).eachCell(c => { c.font = { bold: true }; c.fill = amarillo; });
   [...new Set(P.map(p => p.cc))].sort().forEach(cc => {
     const ps = P.filter(p => p.cc === cc);
-    const row = wc.addRow([cc || "Sin centro", nombreCC(cc), ps.length, ps.reduce((t, p) => t + p.cargos.length, 0), r2(ps.reduce((t, p) => t + p.total, 0)), r2(ps.reduce((t, p) => t + p.importe, 0))]);
+    const row = wc.addRow([cc || ND, cc ? (nombreCC(cc) || NC) : NA, ps.length, ps.reduce((t, p) => t + p.cargos.length, 0), r2(ps.reduce((t, p) => t + p.total, 0)), r2(ps.reduce((t, p) => t + p.importe, 0))]);
     row.getCell(5).numFmt = NUM; row.getCell(6).numFmt = NUM;
   });
   return await wb.xlsx.writeBuffer();
@@ -3222,14 +3243,14 @@ function pdfReporte(P, info) {
   enc.forEach(([k, v], i) => { const x = 36 + (i % 3) * 240, y = 54 + Math.floor(i / 3) * 13; doc.setFont("helvetica", "bold"); doc.text(k + ":", x, y); doc.setFont("helvetica", "normal"); doc.text(String(v), x + 78, y); });
   doc.setFont("helvetica", "bold"); doc.setFontSize(11); doc.text("Detalle por cargo AMEX", 36, 92);
   const num = { halign: "right" };
-  const bodyD = P.flatMap(p => p.cargos.map(f => [p.n, fFecha(f.cg.compra), f.cg.descripcion, fmt(f.cg.importe), f.prov?.clave || "", f.emisor.nombre,
-    f.doc?.kind === "cfdi" ? `${f.doc.folio}\n${f.doc.uuid}` : f.doc?.factura || (f.doc ? basename(f.doc.path) : "Sin comprobante"), f.cc?.c || "", f2(f.totalDoc ?? f.tax?.total), f2(f.dif), ESTADOS[f.estado].t]));
+  const bodyD = P.flatMap(p => p.cargos.map(f => { const x = textosReporte(f); return [p.n, fFecha(f.cg.compra), f.cg.descripcion, fmt(f.cg.importe), String(x.clave), x.emisor,
+    f.doc?.kind === "cfdi" ? `${x.folio}\n${x.uuid}` : f.doc?.factura || (f.doc ? basename(f.doc.path) : ND), x.cc, f.doc ? fmt(f.totalDoc ?? f.tax?.total ?? 0) : ND, fmt(f.dif || 0), ESTADOS[f.estado].t]; }));
   doc.autoTable({ head: [["Partida", "Fecha", "Cargo AMEX", "Importe", "Clave", "Emisor", "Comprobante", "C. costo", "Total comp.", "Dif.", "Estado"]], body: bodyD, startY: 100,
     foot: [["", "", "TOTAL", fmt(amex), "", "", "", "", f2(P.reduce((t, p) => t + p.cargos.reduce((u, f) => u + (f.totalDoc ?? f.tax?.total ?? 0), 0), 0)), "", ""]],
     footStyles: { fillColor: [245, 245, 245], textColor: 20, fontStyle: "bold" },
     margin: { left: 30, right: 30 }, theme: "grid", styles: { font: "helvetica", fontSize: 6.5, cellPadding: 2.5, lineColor: [200, 200, 200], lineWidth: .4 },
     headStyles: { fillColor: [255, 249, 196], textColor: 20, fontStyle: "bold" },
-    columnStyles: { 0: { cellWidth: 30, halign: "center" }, 1: { cellWidth: 36 }, 2: { cellWidth: 120 }, 3: num, 4: { cellWidth: 32 }, 5: { cellWidth: 110 }, 6: { cellWidth: 150 }, 8: num, 9: num } });
+    columnStyles: { 0: { cellWidth: 30, halign: "center" }, 1: { cellWidth: 36 }, 2: { cellWidth: 112 }, 3: num, 4: { cellWidth: 56 }, 5: { cellWidth: 100 }, 6: { cellWidth: 142 }, 7: { cellWidth: 50 }, 8: num, 9: num } });
   const pags = doc.getNumberOfPages();
   for (let i = 1; i <= pags; i++) { doc.setPage(i); doc.setFontSize(7); doc.setFont("helvetica", "normal"); doc.text(`${S.paquete || "Reembolso AMEX"} · página ${i} de ${pags} · app v${APP_VERSION}`, 30, doc.internal.pageSize.getHeight() - 16); }
   return doc.output("arraybuffer");
